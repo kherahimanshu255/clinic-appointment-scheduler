@@ -5,7 +5,7 @@ from fastapi.templating import Jinja2Templates
 from app.database import engine, Base, SessionLocal
 from app.models import User
 from app.auth import hash_password, get_current_user, get_current_user_optional
-from app.routers import auth_routes
+from app.routers import auth_routes, slots
 
 Base.metadata.create_all(bind=engine)
 
@@ -13,6 +13,7 @@ app = FastAPI(title="Clinic Appointment Scheduler")
 templates = Jinja2Templates(directory="app/templates")
 
 app.include_router(auth_routes.router)
+app.include_router(slots.router)
 
 def ensure_default_users():
     db = SessionLocal()

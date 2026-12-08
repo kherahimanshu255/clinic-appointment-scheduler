@@ -1,0 +1,348 @@
+import csv
+import io
+from datetime import date, time, datetime, timedelta
+from typing import List
+from urllib.parse import quote
+
+from fastapi import APIRouter, Request, Form, Depends, HTTPException, Query
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi.templating import Jinja2Templates
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.models import User, Appointment
+from app.auth import get_current_user, require_front_desk
+
+router = APIRouter(prefix="/slots")
+templates = Jinja2Templates(directory="app/templates")
+
+
+def time_to_minutes(t: time) -> int:
+    return t.hour * 60 + t.minute
+
+
+def has_time_collision(
+    db: Session,
+    provider_id: int,
+    slot_date: date,
+    start_t: time,
+    duration_mins: int,
+    exclude_id: int | None = None,
+) -> Appointment | None:
+    """Returns the first colliding active slot/appointment for this provider & date, or None."""
+    new_start = time_to_minutes(start_t)
+    new_end = new_start + duration_mins
+
+    query = db.query(Appointment).filter(
+        Appointment.provider_id == provider_id,
+        Appointment.slot_date == slot_date,
+        Appointment.is_archived == False,
+        Appointment.status != "cancelled",
+    )
+    if exclude_id is not None:
+        query = query.filter(Appointment.id != exclude_id)
+
+    for existing in query.all():
+        ex_start = time_to_minutes(existing.start_time)
+        ex_end = ex_start + existing.duration_mins
+        if ex_start < new_end and ex_end > new_start:
+            return existing
+    return None
+
+
+@router.get("", response_class=HTMLResponse)
+def slots_page(
+    request: Request,
+    show_archived: bool = Query(False),
+    filter_date: str | None = Query(None),
+    msg: str | None = Query(None),
+    err: str | None = Query(None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    providers = db.query(User).filter(User.role == "provider").order_by(User.name).all()
+
+    query = db.query(Appointment)
+    if user.role == "provider":
+        query = query.filter(Appointment.provider_id == user.id)
+
+    if not show_archived:
+        query = query.filter(Appointment.is_archived == False)
+
+    if filter_date:
+        try:
+            parsed_date = date.fromisoformat(filter_date)
+            query = query.filter(Appointment.slot_date == parsed_date)
+        except ValueError:
+            pass
+
+    slots = query.order_by(Appointment.slot_date.asc(), Appointment.start_time.asc()).all()
+
+    return templates.TemplateResponse(
+        request,
+        "slots.html",
+        {
+            "user": user,
+            "providers": providers,
+            "slots": slots,
+            "show_archived": show_archived,
+            "filter_date": filter_date or "",
+            "today_str": date.today().isoformat(),
+            "msg": msg,
+            "err": err,
+            "bulk_report": None,
+        },
+    )
+
+
+@router.post("/create")
+def create_single_slot(
+    provider_id: int = Form(...),
+    slot_date: str = Form(...),
+    start_time: str = Form(...),
+    duration_mins: int = Form(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    # Server-side RBAC: providers can only create slots for themselves
+    if user.role == "provider" and provider_id != user.id:
+        raise HTTPException(status_code=403, detail="Providers can only create slots for themselves.")
+
+    target_provider = db.query(User).filter(User.id == provider_id, User.role == "provider").first()
+    if not target_provider:
+        return RedirectResponse(url="/slots?err=" + quote("Invalid provider selected."), status_code=303)
+
+    if duration_mins <= 0 or duration_mins > 480:
+        return RedirectResponse(url="/slots?err=" + quote("Duration must be between 1 and 480 minutes."), status_code=303)
+
+    parsed_date = date.fromisoformat(slot_date)
+    parsed_time = time.fromisoformat(start_time)
+
+    conflict = has_time_collision(db, provider_id, parsed_date, parsed_time, duration_mins)
+    if conflict:
+        err_text = f"Collision: {target_provider.name} already has a slot at {conflict.start_time.strftime('%H:%M')} ({conflict.duration_mins}m) on {parsed_date}."
+        return RedirectResponse(url="/slots?err=" + quote(err_text), status_code=303)
+
+    new_slot = Appointment(
+        provider_id=provider_id,
+        slot_date=parsed_date,
+        start_time=parsed_time,
+        duration_mins=duration_mins,
+        status="open",
+        is_archived=False,
+    )
+    db.add(new_slot)
+    db.commit()
+
+    return RedirectResponse(url="/slots?msg=" + quote("Availability slot created."), status_code=303)
+
+
+@router.post("/{slot_id}/edit")
+def edit_slot(
+    slot_id: int,
+    slot_date: str = Form(...),
+    start_time: str = Form(...),
+    duration_mins: int = Form(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    slot = db.query(Appointment).filter(Appointment.id == slot_id).first()
+    if not slot:
+        raise HTTPException(status_code=404, detail="Slot not found.")
+
+    if user.role == "provider" and slot.provider_id != user.id:
+        raise HTTPException(status_code=403, detail="Cannot edit another provider's slot.")
+
+    if slot.status != "open":
+        return RedirectResponse(
+            url="/slots?err=" + quote("Only unbooked (open) slots can be edited."),
+            status_code=303,
+        )
+
+    parsed_date = date.fromisoformat(slot_date)
+    parsed_time = time.fromisoformat(start_time)
+
+    conflict = has_time_collision(db, slot.provider_id, parsed_date, parsed_time, duration_mins, exclude_id=slot.id)
+    if conflict:
+        return RedirectResponse(
+            url="/slots?err=" + quote(f"Cannot update: collides with slot at {conflict.start_time.strftime('%H:%M')}."),
+            status_code=303,
+        )
+
+    slot.slot_date = parsed_date
+    slot.start_time = parsed_time
+    slot.duration_mins = duration_mins
+    db.commit()
+
+    return RedirectResponse(url="/slots?msg=" + quote("Slot updated."), status_code=303)
+
+
+@router.post("/{slot_id}/archive")
+def toggle_archive_slot(
+    slot_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    slot = db.query(Appointment).filter(Appointment.id == slot_id).first()
+    if not slot:
+        raise HTTPException(status_code=404, detail="Slot not found.")
+
+    if user.role == "provider" and slot.provider_id != user.id:
+        raise HTTPException(status_code=403, detail="Cannot archive/restore another provider's slot.")
+
+    slot.is_archived = not slot.is_archived
+    db.commit()
+    action = "archived" if slot.is_archived else "restored"
+    return RedirectResponse(url="/slots?msg=" + quote(f"Slot {action}."), status_code=303)
+
+
+@router.post("/bulk-generate", response_class=HTMLResponse)
+def bulk_generate_slots(
+    request: Request,
+    provider_id: int = Form(...),
+    start_date: str = Form(...),
+    end_date: str = Form(...),
+    weekdays: List[int] = Form(default=[]),
+    window_start: str = Form(...),
+    window_end: str = Form(...),
+    duration_mins: int = Form(...),
+    user: User = Depends(require_front_desk),
+    db: Session = Depends(get_db),
+):
+    providers = db.query(User).filter(User.role == "provider").order_by(User.name).all()
+    target_provider = db.query(User).filter(User.id == provider_id, User.role == "provider").first()
+
+    d_start = date.fromisoformat(start_date)
+    d_end = date.fromisoformat(end_date)
+    t_start = time.fromisoformat(window_start)
+    t_end = time.fromisoformat(window_end)
+
+    created_items = []
+    skipped_items = []
+
+    if not target_provider or d_end < d_start or time_to_minutes(t_end) <= time_to_minutes(t_start) or not weekdays:
+        err_msg = "Invalid bulk parameters: check provider, date range, weekdays, and time window."
+        slots = db.query(Appointment).filter(Appointment.is_archived == False).order_by(Appointment.slot_date.asc(), Appointment.start_time.asc()).all()
+        return templates.TemplateResponse(
+            request,
+            "slots.html",
+            {
+                "user": user,
+                "providers": providers,
+                "slots": slots,
+                "show_archived": False,
+                "filter_date": "",
+                "today_str": date.today().isoformat(),
+                "msg": None,
+                "err": err_msg,
+                "bulk_report": None,
+            },
+        )
+
+    current_day = d_start
+    end_mins = time_to_minutes(t_end)
+
+    while current_day <= d_end:
+        if current_day.weekday() in weekdays:
+            cursor_mins = time_to_minutes(t_start)
+            while cursor_mins + duration_mins <= end_mins:
+                slot_t = time(hour=cursor_mins // 60, minute=cursor_mins % 60)
+                conflict = has_time_collision(db, provider_id, current_day, slot_t, duration_mins)
+                label = f"{current_day.isoformat()} at {slot_t.strftime('%H:%M')} ({duration_mins}m)"
+                if conflict:
+                    skipped_items.append(
+                        f"{label} — collided with existing {conflict.status} slot at {conflict.start_time.strftime('%H:%M')}"
+                    )
+                else:
+                    new_slot = Appointment(
+                        provider_id=provider_id,
+                        slot_date=current_day,
+                        start_time=slot_t,
+                        duration_mins=duration_mins,
+                        status="open",
+                        is_archived=False,
+                    )
+                    db.add(new_slot)
+                    created_items.append(label)
+                cursor_mins += duration_mins
+        current_day += timedelta(days=1)
+
+    db.commit()
+
+    slots = db.query(Appointment).filter(Appointment.is_archived == False).order_by(Appointment.slot_date.asc(), Appointment.start_time.asc()).all()
+    bulk_report = {
+        "provider_name": target_provider.name,
+        "created": created_items,
+        "skipped": skipped_items,
+    }
+
+    return templates.TemplateResponse(
+        request,
+        "slots.html",
+        {
+            "user": user,
+            "providers": providers,
+            "slots": slots,
+            "show_archived": False,
+            "filter_date": "",
+            "today_str": date.today().isoformat(),
+            "msg": f"Bulk generation complete: {len(created_items)} created, {len(skipped_items)} skipped.",
+            "err": None,
+            "bulk_report": bulk_report,
+        },
+    )
+
+
+@router.get("/export-csv")
+def export_day_schedule_csv(
+    export_date: str = Query(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        parsed_date = date.fromisoformat(export_date)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
+
+    query = db.query(Appointment).filter(
+        Appointment.slot_date == parsed_date,
+        Appointment.is_archived == False,
+    )
+    if user.role == "provider":
+        query = query.filter(Appointment.provider_id == user.id)
+
+    rows = query.order_by(Appointment.start_time.asc(), Appointment.provider_id.asc()).all()
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "Slot ID",
+        "Date",
+        "Start Time",
+        "Duration (mins)",
+        "Provider",
+        "Status",
+        "Patient Name",
+        "Patient Contact",
+        "Cancel Reason",
+    ])
+    for r in rows:
+        writer.writerow([
+            r.id,
+            r.slot_date.isoformat(),
+            r.start_time.strftime("%H:%M"),
+            r.duration_mins,
+            r.provider.name if r.provider else "",
+            r.status,
+            r.patient_name or "",
+            r.patient_contact or "",
+            r.cancel_reason or "",
+        ])
+
+    output.seek(0)
+    filename = f"schedule_{parsed_date.isoformat()}.csv"
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
