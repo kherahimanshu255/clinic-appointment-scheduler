@@ -58,7 +58,7 @@ All demo accounts use the password **`demo1234`** (the database idempotently see
 
 1. **Clone the repository and create a virtual environment:**
    ```bash
-   git clone [https://github.com/kherahimanshu/clinic-appointment-scheduler.git](https://github.com/kherahimanshu/clinic-appointment-scheduler.git)
+   git clone [https://github.com/kherahimanshu255/clinic-appointment-scheduler.git](https://github.com/kherahimanshu/clinic-appointment-scheduler.git)
    cd clinic-appointment-scheduler
    python -m venv venv
    source venv/bin/activate  # On Windows: venv\Scripts\activate
