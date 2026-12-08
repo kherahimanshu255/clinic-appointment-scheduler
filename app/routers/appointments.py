@@ -352,6 +352,30 @@ def update_status(
     )
 
 
+@router.post("/{appointment_id}/dismiss-alert")
+def dismiss_unconfirmed_alert(
+    appointment_id: int,
+    user: User = Depends(require_front_desk),
+    db: Session = Depends(get_db),
+):
+    appt = db.query(Appointment).filter(Appointment.id == appointment_id).first()
+    if not appt:
+        raise HTTPException(status_code=404, detail="Appointment not found.")
+
+    if appt.status != "requested":
+        return RedirectResponse(
+            url="/dashboard?err=" + quote("Only unconfirmed (requested) appointments have active alerts."),
+            status_code=303,
+        )
+
+    appt.alert_dismissed_at = datetime.now(timezone.utc)
+    db.commit()
+    return RedirectResponse(
+        url="/dashboard?msg=" + quote(f"Alert dismissed for {appt.patient_name}. It will reappear if still unconfirmed 1 hour before start."),
+        status_code=303,
+    )
+
+
 @router.post("/{appointment_id}/reassign")
 def reassign_primary_provider(
     appointment_id: int,

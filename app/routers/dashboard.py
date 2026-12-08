@@ -1,10 +1,10 @@
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Request, Depends
+from fastapi import APIRouter, Request, Depends, Query
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import or_
+from sqlalchemy import or_, and_
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
@@ -32,11 +32,15 @@ def _scope_query(query, user: User):
 @router.get("/dashboard", response_class=HTMLResponse)
 def dashboard_view(
     request: Request,
+    msg: str | None = Query(None),
+    err: str | None = Query(None),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     now_clinic = datetime.now(CLINIC_TZ)
     today_clinic = now_clinic.date()
+    current_time_clinic = now_clinic.time()
+    current_monday = today_clinic - timedelta(days=today_clinic.weekday())
 
     # 1. Today's active (non-archived) records
     today_q = (
@@ -48,9 +52,34 @@ def dashboard_view(
         )
     )
     today_records = _scope_query(today_q, user).all()
-
     booked_today = [a for a in today_records if a.status != "open"]
-    open_slots_today = [a for a in today_records if a.status == "open"]
+
+    # Goal 8 Headline KPI 1 & 2: Appointments Today & Patients Checked In Right Now
+    appointments_today_count = len(booked_today)
+    checked_in_now_count = sum(1 for a in booked_today if a.status == "checked_in")
+
+    # Goal 8 Headline KPI 3: No-Shows This Week (Mon -> Today)
+    no_shows_week_q = db.query(Appointment).filter(
+        Appointment.is_archived == False,
+        Appointment.status == "no_show",
+        Appointment.slot_date >= current_monday,
+        Appointment.slot_date <= today_clinic,
+    )
+    no_shows_this_week_count = _scope_query(no_shows_week_q, user).count()
+
+    # Goal 8 Headline KPI 4: Confirmed Appointments Upcoming (from now onward)
+    confirmed_upcoming_q = db.query(Appointment).filter(
+        Appointment.is_archived == False,
+        Appointment.status == "confirmed",
+        or_(
+            Appointment.slot_date > today_clinic,
+            and_(
+                Appointment.slot_date == today_clinic,
+                Appointment.start_time >= current_time_clinic,
+            ),
+        ),
+    )
+    confirmed_upcoming_count = _scope_query(confirmed_upcoming_q, user).count()
 
     # Breakdown by status (today's booked appointments)
     status_order = ["requested", "confirmed", "checked_in", "completed", "no_show", "cancelled"]
@@ -74,7 +103,7 @@ def dashboard_view(
 
     provider_breakdown = sorted(provider_stats.values(), key=lambda x: x["total"], reverse=True)
 
-    # 2. Goal 10: Unconfirmed ('requested') appointments within next 1 hour and next 24 hours
+    # 2. Goal 10: Unconfirmed ('requested') appointments within 24h (dismissible) & 1h (reappears regardless)
     horizon_24h = now_clinic + timedelta(hours=24)
     candidate_q = (
         db.query(Appointment)
@@ -97,14 +126,17 @@ def dashboard_view(
         mins_away = int(delta.total_seconds() // 60)
 
         if 0 <= mins_away <= 60:
-            urgent_1h.append({"appt": appt, "mins_away": mins_away})
+            # Always reappears within 1 hour regardless of prior dismissal
+            urgent_1h.append({"appt": appt, "mins_away": mins_away, "reappeared": appt.alert_dismissed_at is not None})
         elif 60 < mins_away <= 24 * 60:
-            hours_away = round(mins_away / 60, 1)
-            upcoming_24h.append({"appt": appt, "hours_away": hours_away})
+            # Hidden if front-desk already dismissed the 24h alert
+            if appt.alert_dismissed_at is None:
+                hours_away = round(mins_away / 60, 1)
+                upcoming_24h.append({"appt": appt, "hours_away": hours_away})
+
+    active_alert_count = len(urgent_1h) + len(upcoming_24h)
 
     # 3. Goal 8: No-Show Rate across the last 8 weeks (Mon-Sun weeks)
-    # Current week's Monday
-    current_monday = today_clinic - timedelta(days=today_clinic.weekday())
     first_monday = current_monday - timedelta(weeks=7)
 
     history_q = db.query(Appointment).filter(
@@ -144,14 +176,19 @@ def dashboard_view(
         "dashboard.html",
         {
             "user": user,
+            "msg": msg,
+            "err": err,
             "today_str": today_clinic.isoformat(),
             "now_str": now_clinic.strftime("%H:%M IST"),
-            "total_booked_today": len(booked_today),
-            "open_slots_today": len(open_slots_today),
+            "total_booked_today": appointments_today_count,
+            "checked_in_now_count": checked_in_now_count,
+            "no_shows_this_week_count": no_shows_this_week_count,
+            "confirmed_upcoming_count": confirmed_upcoming_count,
             "status_counts": status_counts,
             "provider_breakdown": provider_breakdown,
             "urgent_1h": urgent_1h,
             "upcoming_24h": upcoming_24h,
+            "active_alert_count": active_alert_count,
             "chart_labels": chart_labels,
             "chart_rates": chart_rates,
             "chart_counts": chart_counts,

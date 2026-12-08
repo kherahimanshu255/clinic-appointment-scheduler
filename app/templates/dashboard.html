@@ -4,9 +4,16 @@
 
 <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between mb-6 gap-2">
     <div>
-        <h1 class="text-2xl font-bold text-slate-900">
-            {{ 'Clinic Operations Dashboard' if user.role == 'front_desk' else 'My Provider Dashboard' }}
-        </h1>
+        <div class="flex items-center gap-3">
+            <h1 class="text-2xl font-bold text-slate-900">
+                {{ 'Clinic Operations Dashboard' if user.role == 'front_desk' else 'My Provider Dashboard' }}
+            </h1>
+            {% if user.role == 'front_desk' %}
+            <span class="inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-full {{ 'bg-red-100 text-red-800 border border-red-200' if active_alert_count > 0 else 'bg-slate-100 text-slate-600' }}">
+                Unconfirmed Alerts: {{ active_alert_count }}
+            </span>
+            {% endif %}
+        </div>
         <p class="text-sm text-slate-500">
             Today: <strong>{{ today_str }}</strong> · Clinic Clock: <strong>{{ now_str }}</strong>
         </p>
@@ -21,7 +28,14 @@
     </div>
 </div>
 
-<!-- Goal 10: 1-Hour Urgent & 24-Hour Upcoming Unconfirmed Alerts -->
+{% if msg %}
+<div class="mb-4 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-800">{{ msg }}</div>
+{% endif %}
+{% if err %}
+<div class="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700">{{ err }}</div>
+{% endif %}
+
+<!-- Goal 10: 1-Hour Urgent (Reappears Even If Dismissed) & 24-Hour Upcoming Unconfirmed Alerts -->
 {% if urgent_1h or upcoming_24h %}
 <div class="space-y-3 mb-6">
     {% if urgent_1h %}
@@ -42,6 +56,11 @@
                         · {{ item.appt.provider.name }}
                         {% if item.appt.patient_contact %} · {{ item.appt.patient_contact }}{% endif %}
                     </span>
+                    {% if item.reappeared %}
+                    <span class="ml-1.5 text-[10px] font-bold uppercase bg-red-200 text-red-900 px-1.5 py-0.5 rounded">
+                        Reappeared (&lt; 1h)
+                    </span>
+                    {% endif %}
                 </div>
                 <div class="flex items-center gap-2">
                     <form method="post" action="/appointments/{{ item.appt.id }}/status" class="inline">
@@ -84,6 +103,13 @@
                             Confirm
                         </button>
                     </form>
+                    {% if user.role == 'front_desk' %}
+                    <form method="post" action="/appointments/{{ item.appt.id }}/dismiss-alert" class="inline">
+                        <button type="submit" class="bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-semibold px-2.5 py-1 rounded">
+                            Dismiss
+                        </button>
+                    </form>
+                    {% endif %}
                     <a href="/appointments/{{ item.appt.id }}" class="text-amber-900 font-semibold underline">Open</a>
                 </div>
             </div>
@@ -94,36 +120,34 @@
 </div>
 {% else %}
 <div class="mb-6 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center justify-between">
-    <span><strong>All Clear:</strong> Zero unconfirmed appointments within the next 24 hours.</span>
+    <span><strong>All Clear:</strong> Zero active unconfirmed appointment alerts within the next 24 hours.</span>
 </div>
 {% endif %}
 
-<!-- Goal 8: Today's KPI Cards -->
+<!-- Goal 8: Exact 4 Headline KPI Cards -->
 <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
     <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-        <p class="text-xs font-semibold uppercase text-slate-400">Booked Today</p>
+        <p class="text-xs font-semibold uppercase text-slate-400">Appointments Today</p>
         <p class="text-3xl font-bold text-slate-900 mt-1">{{ total_booked_today }}</p>
-        <p class="text-xs text-slate-500 mt-1">Active patient visits</p>
+        <p class="text-xs text-slate-500 mt-1">Scheduled for {{ today_str }}</p>
     </div>
 
     <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-        <p class="text-xs font-semibold uppercase text-slate-400">Completed / Checked In</p>
-        <p class="text-3xl font-bold text-emerald-600 mt-1">
-            {{ status_counts['completed'] + status_counts['checked_in'] }}
-        </p>
-        <p class="text-xs text-slate-500 mt-1">{{ status_counts['completed'] }} completed · {{ status_counts['checked_in'] }} in clinic</p>
+        <p class="text-xs font-semibold uppercase text-slate-400">Patients Checked In Right Now</p>
+        <p class="text-3xl font-bold text-indigo-600 mt-1">{{ checked_in_now_count }}</p>
+        <p class="text-xs text-slate-500 mt-1">Currently in clinic</p>
     </div>
 
     <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-        <p class="text-xs font-semibold uppercase text-slate-400">Unconfirmed Today</p>
-        <p class="text-3xl font-bold text-amber-600 mt-1">{{ status_counts['requested'] }}</p>
-        <p class="text-xs text-slate-500 mt-1">{{ status_counts['confirmed'] }} confirmed today</p>
+        <p class="text-xs font-semibold uppercase text-slate-400">No-Shows This Week</p>
+        <p class="text-3xl font-bold text-rose-600 mt-1">{{ no_shows_this_week_count }}</p>
+        <p class="text-xs text-slate-500 mt-1">Monday through today</p>
     </div>
 
     <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-        <p class="text-xs font-semibold uppercase text-slate-400">Open Slots Today</p>
-        <p class="text-3xl font-bold text-teal-600 mt-1">{{ open_slots_today }}</p>
-        <p class="text-xs text-slate-500 mt-1">Available for walk-ins</p>
+        <p class="text-xs font-semibold uppercase text-slate-400">Confirmed Appointments Upcoming</p>
+        <p class="text-3xl font-bold text-emerald-600 mt-1">{{ confirmed_upcoming_count }}</p>
+        <p class="text-xs text-slate-500 mt-1">Confirmed &amp; scheduled ahead</p>
     </div>
 </div>
 

@@ -1,5 +1,6 @@
 from fastapi import FastAPI, Depends
 from fastapi.responses import RedirectResponse
+from sqlalchemy import text
 
 from app.database import engine, Base
 from app.models import User
@@ -8,6 +9,12 @@ from app.routers import auth_routes, slots, appointments, dashboard
 from app.seed import seed_demo_data
 
 Base.metadata.create_all(bind=engine)
+
+# Safe idempotent column check for existing PostgreSQL deployments
+with engine.begin() as conn:
+    conn.execute(
+        text("ALTER TABLE appointments ADD COLUMN IF NOT EXISTS alert_dismissed_at TIMESTAMPTZ")
+    )
 
 app = FastAPI(title="Clinic Appointment Scheduler")
 
