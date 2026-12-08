@@ -94,16 +94,18 @@
                 {% for sp in appt.supporting_providers %}
                 <span class="inline-flex items-center gap-2 bg-teal-50 border border-teal-200 text-teal-900 text-xs font-medium px-3 py-1 rounded-full">
                     {{ sp.name }}
+                    {% if user.role == 'front_desk' or user.id == appt.provider_id or user.id == sp.id %}
                     <form method="post" action="/appointments/{{ appt.id }}/care-team/{{ sp.id }}/remove" class="inline">
                         <button type="submit" class="text-teal-700 hover:text-red-600 font-bold" title="Remove">×</button>
                     </form>
+                    {% endif %}
                 </span>
                 {% else %}
                 <span class="text-xs text-slate-400">No supporting providers assigned yet.</span>
                 {% endfor %}
             </div>
 
-            {% if available_supporting %}
+            {% if available_supporting and (user.role == 'front_desk' or user.id == appt.provider_id) %}
             <form method="post" action="/appointments/{{ appt.id }}/care-team/add" class="flex items-center gap-2 text-xs">
                 <select name="supporting_provider_id" class="border border-slate-300 rounded-lg px-2.5 py-1.5">
                     {% for p in available_supporting %}

@@ -5,7 +5,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Request, Form, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import or_
+from sqlalchemy import or_, and_
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
@@ -139,10 +139,21 @@ def list_appointments(
         .all()
     )
 
-    # Open slots available to book
+    # Open slots available to book (strictly future date/time in clinic timezone)
+    now_clinic = datetime.now(CLINIC_TZ)
+    today_clinic = now_clinic.date()
+    current_time_clinic = now_clinic.time()
+
     open_slots_q = db.query(Appointment).filter(
         Appointment.status == "open",
         Appointment.is_archived == False,
+        or_(
+            Appointment.slot_date > today_clinic,
+            and_(
+                Appointment.slot_date == today_clinic,
+                Appointment.start_time > current_time_clinic,
+            ),
+        ),
     )
     if user.role == "provider":
         open_slots_q = open_slots_q.filter(Appointment.provider_id == user.id)
@@ -403,8 +414,9 @@ def add_supporting_provider(
     if not appt:
         raise HTTPException(status_code=404, detail="Appointment not found.")
 
-    if not can_access_appointment(user, appt):
-        raise HTTPException(status_code=403, detail="Access denied.")
+    # Only front-desk or the primary scheduling provider can add supporting providers
+    if user.role != "front_desk" and appt.provider_id != user.id:
+        raise HTTPException(status_code=403, detail="Only front-desk or the primary provider can add supporting providers.")
 
     if supporting_provider_id == appt.provider_id:
         return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote("Primary provider is already on this appointment."), status_code=303)
@@ -447,6 +459,10 @@ def remove_supporting_provider(
 
     if not can_access_appointment(user, appt):
         raise HTTPException(status_code=403, detail="Access denied.")
+
+    # Supporting providers can only remove themselves; only primary provider or front-desk can remove others
+    if user.role == "provider" and appt.provider_id != user.id and provider_id != user.id:
+        raise HTTPException(status_code=403, detail="Supporting providers can only remove themselves from a care team.")
 
     target = next((sp for sp in appt.supporting_providers if sp.id == provider_id), None)
     if not target:
