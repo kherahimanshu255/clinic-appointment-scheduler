@@ -1,6 +1,6 @@
 import csv
 import io
-from datetime import date, time, datetime, timedelta
+from datetime import date, time, datetime, timedelta, timezone
 from typing import List
 from urllib.parse import quote
 
@@ -16,6 +16,8 @@ from app.auth import get_current_user, require_front_desk
 router = APIRouter(prefix="/slots")
 templates = Jinja2Templates(directory="app/templates")
 
+CLINIC_TZ = timezone(timedelta(hours=5, minutes=30))
+
 VISIT_TYPE_DEFAULTS = {
     "Follow-Up Visit": 15,
     "Initial Consultation": 30,
@@ -26,6 +28,17 @@ VISIT_TYPE_DEFAULTS = {
 
 def time_to_minutes(t: time) -> int:
     return t.hour * 60 + t.minute
+
+
+def is_in_past(slot_date: date, start_t: time) -> bool:
+    """Returns True if (slot_date, start_t) is at or before the current clinic clock (IST)."""
+    now_clinic = datetime.now(CLINIC_TZ)
+    today_clinic = now_clinic.date()
+    if slot_date < today_clinic:
+        return True
+    if slot_date == today_clinic and start_t <= now_clinic.time():
+        return True
+    return False
 
 
 def has_time_collision(
@@ -68,6 +81,7 @@ def slots_page(
     db: Session = Depends(get_db),
 ):
     providers = db.query(User).filter(User.role == "provider").order_by(User.name).all()
+    today_clinic = datetime.now(CLINIC_TZ).date()
 
     query = db.query(Appointment)
     if user.role == "provider":
@@ -95,7 +109,7 @@ def slots_page(
             "visit_types": VISIT_TYPE_DEFAULTS,
             "show_archived": show_archived,
             "filter_date": filter_date or "",
-            "today_str": date.today().isoformat(),
+            "today_str": today_clinic.isoformat(),
             "msg": msg,
             "err": err,
             "bulk_report": None,
@@ -129,6 +143,12 @@ def create_single_slot(
 
     parsed_date = date.fromisoformat(slot_date)
     parsed_time = time.fromisoformat(start_time)
+
+    if is_in_past(parsed_date, parsed_time):
+        return RedirectResponse(
+            url="/slots?err=" + quote("Cannot create an availability slot in the past (date and time must be in the future)."),
+            status_code=303,
+        )
 
     conflict = has_time_collision(db, provider_id, parsed_date, parsed_time, effective_duration)
     if conflict:
@@ -175,6 +195,12 @@ def edit_slot(
 
     parsed_date = date.fromisoformat(slot_date)
     parsed_time = time.fromisoformat(start_time)
+
+    if is_in_past(parsed_date, parsed_time):
+        return RedirectResponse(
+            url="/slots?err=" + quote("Cannot move an availability slot into the past."),
+            status_code=303,
+        )
 
     conflict = has_time_collision(db, slot.provider_id, parsed_date, parsed_time, duration_mins, exclude_id=slot.id)
     if conflict:
@@ -227,6 +253,7 @@ def bulk_generate_slots(
 ):
     providers = db.query(User).filter(User.role == "provider").order_by(User.name).all()
     target_provider = db.query(User).filter(User.id == provider_id, User.role == "provider").first()
+    today_clinic = datetime.now(CLINIC_TZ).date()
 
     clean_type = visit_type.strip() or "Initial Consultation"
     effective_duration = duration_mins if duration_mins is not None else VISIT_TYPE_DEFAULTS.get(clean_type, 30)
@@ -252,7 +279,7 @@ def bulk_generate_slots(
                 "visit_types": VISIT_TYPE_DEFAULTS,
                 "show_archived": False,
                 "filter_date": "",
-                "today_str": date.today().isoformat(),
+                "today_str": today_clinic.isoformat(),
                 "msg": None,
                 "err": err_msg,
                 "bulk_report": None,
@@ -267,24 +294,27 @@ def bulk_generate_slots(
             cursor_mins = time_to_minutes(t_start)
             while cursor_mins + effective_duration <= end_mins:
                 slot_t = time(hour=cursor_mins // 60, minute=cursor_mins % 60)
-                conflict = has_time_collision(db, provider_id, current_day, slot_t, effective_duration)
                 label = f"{current_day.isoformat()} at {slot_t.strftime('%H:%M')} · {clean_type} ({effective_duration}m)"
-                if conflict:
-                    skipped_items.append(
-                        f"{label} — collided with existing {conflict.status} slot at {conflict.start_time.strftime('%H:%M')}"
-                    )
+                if is_in_past(current_day, slot_t):
+                    skipped_items.append(f"{label} — slot time has already passed")
                 else:
-                    new_slot = Appointment(
-                        provider_id=provider_id,
-                        slot_date=current_day,
-                        start_time=slot_t,
-                        visit_type=clean_type,
-                        duration_mins=effective_duration,
-                        status="open",
-                        is_archived=False,
-                    )
-                    db.add(new_slot)
-                    created_items.append(label)
+                    conflict = has_time_collision(db, provider_id, current_day, slot_t, effective_duration)
+                    if conflict:
+                        skipped_items.append(
+                            f"{label} — collided with existing {conflict.status} slot at {conflict.start_time.strftime('%H:%M')}"
+                        )
+                    else:
+                        new_slot = Appointment(
+                            provider_id=provider_id,
+                            slot_date=current_day,
+                            start_time=slot_t,
+                            visit_type=clean_type,
+                            duration_mins=effective_duration,
+                            status="open",
+                            is_archived=False,
+                        )
+                        db.add(new_slot)
+                        created_items.append(label)
                 cursor_mins += effective_duration
         current_day += timedelta(days=1)
 
@@ -307,7 +337,7 @@ def bulk_generate_slots(
             "visit_types": VISIT_TYPE_DEFAULTS,
             "show_archived": False,
             "filter_date": "",
-            "today_str": date.today().isoformat(),
+            "today_str": today_clinic.isoformat(),
             "msg": f"Bulk generation complete: {len(created_items)} created, {len(skipped_items)} skipped.",
             "err": None,
             "bulk_report": bulk_report,
@@ -380,8 +410,9 @@ def printable_day_sheet(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    now_clinic = datetime.now(CLINIC_TZ)
     try:
-        parsed_date = date.fromisoformat(sheet_date) if sheet_date else date.today()
+        parsed_date = date.fromisoformat(sheet_date) if sheet_date else now_clinic.date()
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
 
@@ -407,6 +438,6 @@ def printable_day_sheet(
             "selected_provider_id": provider_id,
             "sheet_date": parsed_date.isoformat(),
             "rows": rows,
-            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "generated_at": now_clinic.strftime("%Y-%m-%d %H:%M IST"),
         },
     )
