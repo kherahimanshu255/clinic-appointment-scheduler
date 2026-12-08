@@ -16,6 +16,13 @@ from app.auth import get_current_user, require_front_desk
 router = APIRouter(prefix="/slots")
 templates = Jinja2Templates(directory="app/templates")
 
+VISIT_TYPE_DEFAULTS = {
+    "Follow-Up Visit": 15,
+    "Initial Consultation": 30,
+    "Physical Therapy Session": 45,
+    "Dental Procedure": 60,
+}
+
 
 def time_to_minutes(t: time) -> int:
     return t.hour * 60 + t.minute
@@ -85,6 +92,7 @@ def slots_page(
             "user": user,
             "providers": providers,
             "slots": slots,
+            "visit_types": VISIT_TYPE_DEFAULTS,
             "show_archived": show_archived,
             "filter_date": filter_date or "",
             "today_str": date.today().isoformat(),
@@ -100,7 +108,8 @@ def create_single_slot(
     provider_id: int = Form(...),
     slot_date: str = Form(...),
     start_time: str = Form(...),
-    duration_mins: int = Form(...),
+    visit_type: str = Form("Initial Consultation"),
+    duration_mins: int | None = Form(None),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -112,13 +121,16 @@ def create_single_slot(
     if not target_provider:
         return RedirectResponse(url="/slots?err=" + quote("Invalid provider selected."), status_code=303)
 
-    if duration_mins <= 0 or duration_mins > 480:
+    clean_type = visit_type.strip() or "Initial Consultation"
+    effective_duration = duration_mins if duration_mins is not None else VISIT_TYPE_DEFAULTS.get(clean_type, 30)
+
+    if effective_duration <= 0 or effective_duration > 480:
         return RedirectResponse(url="/slots?err=" + quote("Duration must be between 1 and 480 minutes."), status_code=303)
 
     parsed_date = date.fromisoformat(slot_date)
     parsed_time = time.fromisoformat(start_time)
 
-    conflict = has_time_collision(db, provider_id, parsed_date, parsed_time, duration_mins)
+    conflict = has_time_collision(db, provider_id, parsed_date, parsed_time, effective_duration)
     if conflict:
         err_text = f"Collision: {target_provider.name} already has a slot at {conflict.start_time.strftime('%H:%M')} ({conflict.duration_mins}m) on {parsed_date}."
         return RedirectResponse(url="/slots?err=" + quote(err_text), status_code=303)
@@ -127,7 +139,8 @@ def create_single_slot(
         provider_id=provider_id,
         slot_date=parsed_date,
         start_time=parsed_time,
-        duration_mins=duration_mins,
+        visit_type=clean_type,
+        duration_mins=effective_duration,
         status="open",
         is_archived=False,
     )
@@ -142,6 +155,7 @@ def edit_slot(
     slot_id: int,
     slot_date: str = Form(...),
     start_time: str = Form(...),
+    visit_type: str = Form("Initial Consultation"),
     duration_mins: int = Form(...),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -171,6 +185,7 @@ def edit_slot(
 
     slot.slot_date = parsed_date
     slot.start_time = parsed_time
+    slot.visit_type = visit_type.strip() or "Initial Consultation"
     slot.duration_mins = duration_mins
     db.commit()
 
@@ -205,12 +220,16 @@ def bulk_generate_slots(
     weekdays: List[int] = Form(default=[]),
     window_start: str = Form(...),
     window_end: str = Form(...),
-    duration_mins: int = Form(...),
+    visit_type: str = Form("Initial Consultation"),
+    duration_mins: int | None = Form(None),
     user: User = Depends(require_front_desk),
     db: Session = Depends(get_db),
 ):
     providers = db.query(User).filter(User.role == "provider").order_by(User.name).all()
     target_provider = db.query(User).filter(User.id == provider_id, User.role == "provider").first()
+
+    clean_type = visit_type.strip() or "Initial Consultation"
+    effective_duration = duration_mins if duration_mins is not None else VISIT_TYPE_DEFAULTS.get(clean_type, 30)
 
     d_start = date.fromisoformat(start_date)
     d_end = date.fromisoformat(end_date)
@@ -230,6 +249,7 @@ def bulk_generate_slots(
                 "user": user,
                 "providers": providers,
                 "slots": slots,
+                "visit_types": VISIT_TYPE_DEFAULTS,
                 "show_archived": False,
                 "filter_date": "",
                 "today_str": date.today().isoformat(),
@@ -245,10 +265,10 @@ def bulk_generate_slots(
     while current_day <= d_end:
         if current_day.weekday() in weekdays:
             cursor_mins = time_to_minutes(t_start)
-            while cursor_mins + duration_mins <= end_mins:
+            while cursor_mins + effective_duration <= end_mins:
                 slot_t = time(hour=cursor_mins // 60, minute=cursor_mins % 60)
-                conflict = has_time_collision(db, provider_id, current_day, slot_t, duration_mins)
-                label = f"{current_day.isoformat()} at {slot_t.strftime('%H:%M')} ({duration_mins}m)"
+                conflict = has_time_collision(db, provider_id, current_day, slot_t, effective_duration)
+                label = f"{current_day.isoformat()} at {slot_t.strftime('%H:%M')} · {clean_type} ({effective_duration}m)"
                 if conflict:
                     skipped_items.append(
                         f"{label} — collided with existing {conflict.status} slot at {conflict.start_time.strftime('%H:%M')}"
@@ -258,13 +278,14 @@ def bulk_generate_slots(
                         provider_id=provider_id,
                         slot_date=current_day,
                         start_time=slot_t,
-                        duration_mins=duration_mins,
+                        visit_type=clean_type,
+                        duration_mins=effective_duration,
                         status="open",
                         is_archived=False,
                     )
                     db.add(new_slot)
                     created_items.append(label)
-                cursor_mins += duration_mins
+                cursor_mins += effective_duration
         current_day += timedelta(days=1)
 
     db.commit()
@@ -283,6 +304,7 @@ def bulk_generate_slots(
             "user": user,
             "providers": providers,
             "slots": slots,
+            "visit_types": VISIT_TYPE_DEFAULTS,
             "show_archived": False,
             "filter_date": "",
             "today_str": date.today().isoformat(),
@@ -319,6 +341,7 @@ def export_day_schedule_csv(
         "Slot ID",
         "Date",
         "Start Time",
+        "Visit Type",
         "Duration (mins)",
         "Provider",
         "Status",
@@ -331,6 +354,7 @@ def export_day_schedule_csv(
             r.id,
             r.slot_date.isoformat(),
             r.start_time.strftime("%H:%M"),
+            r.visit_type or "Initial Consultation",
             r.duration_mins,
             r.provider.name if r.provider else "",
             r.status,

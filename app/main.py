@@ -10,10 +10,13 @@ from app.seed import seed_demo_data
 
 Base.metadata.create_all(bind=engine)
 
-# Safe idempotent column check for existing PostgreSQL deployments
+# Safe idempotent column checks for existing PostgreSQL deployments
 with engine.begin() as conn:
     conn.execute(
         text("ALTER TABLE appointments ADD COLUMN IF NOT EXISTS alert_dismissed_at TIMESTAMPTZ")
+    )
+    conn.execute(
+        text("ALTER TABLE appointments ADD COLUMN IF NOT EXISTS visit_type VARCHAR(60)")
     )
 
 app = FastAPI(title="Clinic Appointment Scheduler")

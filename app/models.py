@@ -26,6 +26,7 @@ class Appointment(Base):
     provider_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     slot_date = Column(Date, nullable=False, index=True)
     start_time = Column(Time, nullable=False)
+    visit_type = Column(String(60), nullable=True, default="Initial Consultation")
     duration_mins = Column(Integer, nullable=False, default=30)
     is_archived = Column(Boolean, default=False, nullable=False)
 

@@ -75,7 +75,7 @@
 {% endif %}
 
 <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
-    <!-- Single Slot Creation (Goal 2) -->
+    <!-- Single Slot Creation (Goal 2 + Stretch Goal 2 Visit-Type Defaults) -->
     <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
         <h2 class="text-base font-bold text-slate-900 mb-3">Create Single Slot</h2>
         <form method="post" action="/slots/create" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
@@ -104,8 +104,20 @@
             </div>
 
             <div>
-                <label class="block text-xs font-medium text-slate-600 mb-1">Duration (mins)</label>
-                <select name="duration_mins" class="w-full border border-slate-300 rounded-lg px-2.5 py-2">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Visit Type (Auto-Sets Default)</label>
+                <select id="single_visit_type" name="visit_type" onchange="syncDuration('single_visit_type', 'single_duration')"
+                        class="w-full border border-slate-300 rounded-lg px-2.5 py-2">
+                    {% for vt, mins in visit_types.items() %}
+                    <option value="{{ vt }}" data-mins="{{ mins }}" {% if vt == 'Initial Consultation' %}selected{% endif %}>
+                        {{ vt }} ({{ mins }}m)
+                    </option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div class="sm:col-span-2">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Duration (mins — customizable override)</label>
+                <select id="single_duration" name="duration_mins" class="w-full border border-slate-300 rounded-lg px-2.5 py-2">
                     <option value="15">15 mins</option>
                     <option value="30" selected>30 mins</option>
                     <option value="45">45 mins</option>
@@ -121,7 +133,7 @@
         </form>
     </div>
 
-    <!-- Bulk Recurring Slot Generation (Goal 7 — Front Desk Only) -->
+    <!-- Bulk Recurring Slot Generation (Goal 7 + Stretch Goal 2 — Front Desk Only) -->
     {% if user.role == 'front_desk' %}
     <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
         <h2 class="text-base font-bold text-slate-900 mb-3">Bulk Generate Recurring Slots</h2>
@@ -158,7 +170,7 @@
                 </div>
             </div>
 
-            <div class="grid grid-cols-3 gap-3">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
                     <label class="block text-xs font-medium text-slate-600 mb-1">Window Start</label>
                     <input type="time" name="window_start" value="09:00" required class="w-full border border-slate-300 rounded-lg px-2 py-1.5">
@@ -168,8 +180,19 @@
                     <input type="time" name="window_end" value="12:00" required class="w-full border border-slate-300 rounded-lg px-2 py-1.5">
                 </div>
                 <div>
+                    <label class="block text-xs font-medium text-slate-600 mb-1">Visit Type</label>
+                    <select id="bulk_visit_type" name="visit_type" onchange="syncDuration('bulk_visit_type', 'bulk_duration')"
+                            class="w-full border border-slate-300 rounded-lg px-2 py-1.5">
+                        {% for vt, mins in visit_types.items() %}
+                        <option value="{{ vt }}" data-mins="{{ mins }}" {% if vt == 'Initial Consultation' %}selected{% endif %}>
+                            {{ vt }}
+                        </option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div>
                     <label class="block text-xs font-medium text-slate-600 mb-1">Slot Length</label>
-                    <select name="duration_mins" class="w-full border border-slate-300 rounded-lg px-2 py-1.5">
+                    <select id="bulk_duration" name="duration_mins" class="w-full border border-slate-300 rounded-lg px-2 py-1.5">
                         <option value="15">15 mins</option>
                         <option value="30" selected>30 mins</option>
                         <option value="45">45 mins</option>
@@ -210,6 +233,7 @@
             <thead class="bg-slate-50 text-slate-600 text-xs uppercase border-b border-slate-200">
                 <tr>
                     <th class="px-4 py-3">Date & Time</th>
+                    <th class="px-4 py-3">Visit Type</th>
                     <th class="px-4 py-3">Provider</th>
                     <th class="px-4 py-3">Status</th>
                     <th class="px-4 py-3">Patient</th>
@@ -226,6 +250,9 @@
                         <span class="ml-1 text-xs bg-slate-300 text-slate-700 px-1.5 py-0.5 rounded">Archived</span>
                         {% endif %}
                     </td>
+                    <td class="px-4 py-3 text-xs font-medium text-slate-700">
+                        {{ s.visit_type or 'Initial Consultation' }}
+                    </td>
                     <td class="px-4 py-3">{{ s.provider.name }}</td>
                     <td class="px-4 py-3">
                         <span class="text-xs font-semibold px-2 py-0.5 rounded-full
@@ -236,9 +263,14 @@
                     <td class="px-4 py-3 text-slate-600">{{ s.patient_name or '—' }}</td>
                     <td class="px-4 py-3">
                         {% if s.status == 'open' and not s.is_archived %}
-                        <form method="post" action="/slots/{{ s.id }}/edit" class="flex items-center gap-1 text-xs">
+                        <form method="post" action="/slots/{{ s.id }}/edit" class="flex flex-wrap items-center gap-1 text-xs">
                             <input type="date" name="slot_date" value="{{ s.slot_date }}" required class="border border-slate-300 rounded px-1.5 py-1">
                             <input type="time" name="start_time" value="{{ s.start_time.strftime('%H:%M') }}" required class="border border-slate-300 rounded px-1.5 py-1">
+                            <select name="visit_type" class="border border-slate-300 rounded px-1.5 py-1">
+                                {% for vt in visit_types.keys() %}
+                                <option value="{{ vt }}" {% if (s.visit_type or 'Initial Consultation') == vt %}selected{% endif %}>{{ vt }}</option>
+                                {% endfor %}
+                            </select>
                             <input type="number" name="duration_mins" value="{{ s.duration_mins }}" min="5" max="240" required class="w-14 border border-slate-300 rounded px-1.5 py-1">
                             <button type="submit" class="bg-slate-700 hover:bg-slate-800 text-white px-2 py-1 rounded">Save</button>
                         </form>
@@ -256,7 +288,7 @@
                 </tr>
                 {% else %}
                 <tr>
-                    <td colspan="6" class="px-4 py-8 text-center text-slate-500">
+                    <td colspan="7" class="px-4 py-8 text-center text-slate-500">
                         No slots found. Create one above or use Bulk Generate.
                     </td>
                 </tr>
@@ -265,4 +297,17 @@
         </table>
     </div>
 </div>
+
+<script>
+function syncDuration(typeSelectId, durationSelectId) {
+    const typeEl = document.getElementById(typeSelectId);
+    const durEl = document.getElementById(durationSelectId);
+    if (!typeEl || !durEl) return;
+    const selectedOption = typeEl.options[typeEl.selectedIndex];
+    const defaultMins = selectedOption.getAttribute("data-mins");
+    if (defaultMins) {
+        durEl.value = defaultMins;
+    }
+}
+</script>
 {% endblock %}

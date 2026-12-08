@@ -24,7 +24,7 @@
             <select name="slot_id" required class="w-full border border-slate-300 rounded-lg px-2.5 py-2">
                 {% for s in open_slots %}
                 <option value="{{ s.id }}">
-                    {{ s.slot_date }} · {{ s.start_time.strftime('%H:%M') }} ({{ s.duration_mins }}m) — {{ s.provider.name }}
+                    {{ s.slot_date }} · {{ s.start_time.strftime('%H:%M') }} · {{ s.visit_type or 'Initial Consultation' }} ({{ s.duration_mins }}m) — {{ s.provider.name }}
                 </option>
                 {% endfor %}
             </select>
@@ -120,6 +120,7 @@
             <thead class="bg-slate-50 text-slate-600 text-xs uppercase border-b border-slate-200">
                 <tr>
                     <th class="px-4 py-3">Date & Time</th>
+                    <th class="px-4 py-3">Visit Type</th>
                     <th class="px-4 py-3">Patient</th>
                     <th class="px-4 py-3">Primary Provider</th>
                     <th class="px-4 py-3">Care Team</th>
@@ -132,6 +133,9 @@
                 <tr class="hover:bg-slate-50">
                     <td class="px-4 py-3 whitespace-nowrap font-medium">
                         {{ a.slot_date }} · {{ a.start_time.strftime('%H:%M') }} ({{ a.duration_mins }}m)
+                    </td>
+                    <td class="px-4 py-3 text-xs font-medium text-slate-700">
+                        {{ a.visit_type or 'Initial Consultation' }}
                     </td>
                     <td class="px-4 py-3">
                         <div class="font-medium text-slate-900">{{ a.patient_name or 'Unbooked Slot' }}</div>
@@ -169,7 +173,7 @@
                 </tr>
                 {% else %}
                 <tr>
-                    <td colspan="6" class="px-4 py-8 text-center text-slate-500">
+                    <td colspan="7" class="px-4 py-8 text-center text-slate-500">
                         No appointments match your current filters.
                     </td>
                 </tr>

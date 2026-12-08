@@ -20,7 +20,9 @@
         <div class="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
             <div class="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4 mb-4">
                 <div>
-                    <span class="text-xs uppercase tracking-wider text-slate-400 font-semibold">Appointment #{{ appt.id }}</span>
+                    <span class="text-xs uppercase tracking-wider text-slate-400 font-semibold">
+                        Appointment #{{ appt.id }} · {{ appt.visit_type or 'Initial Consultation' }}
+                    </span>
                     <h1 class="text-xl font-bold text-slate-900">{{ appt.patient_name or 'Unbooked Slot' }}</h1>
                     <p class="text-sm text-slate-600">
                         {{ appt.slot_date }} · {{ appt.start_time.strftime('%H:%M') }} ({{ appt.duration_mins }} mins)
