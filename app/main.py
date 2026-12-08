@@ -1,20 +1,20 @@
-from fastapi import FastAPI, Request, Depends
-from fastapi.responses import HTMLResponse, RedirectResponse
-from fastapi.templating import Jinja2Templates
+from fastapi import FastAPI, Depends
+from fastapi.responses import RedirectResponse
 
 from app.database import engine, Base, SessionLocal
 from app.models import User
-from app.auth import hash_password, get_current_user, get_current_user_optional
-from app.routers import auth_routes, slots, appointments
+from app.auth import hash_password, get_current_user_optional
+from app.routers import auth_routes, slots, appointments, dashboard
 
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="Clinic Appointment Scheduler")
-templates = Jinja2Templates(directory="app/templates")
 
 app.include_router(auth_routes.router)
 app.include_router(slots.router)
 app.include_router(appointments.router)
+app.include_router(dashboard.router)
+
 
 def ensure_default_users():
     db = SessionLocal()
@@ -30,12 +30,10 @@ def ensure_default_users():
     finally:
         db.close()
 
+
 ensure_default_users()
+
 
 @app.get("/")
 def root(user: User | None = Depends(get_current_user_optional)):
     return RedirectResponse(url="/dashboard" if user else "/login", status_code=303)
-
-@app.get("/dashboard", response_class=HTMLResponse)
-def dashboard_placeholder(request: Request, user: User = Depends(get_current_user)):
-    return templates.TemplateResponse(request, "base.html", {"user": user})

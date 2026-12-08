@@ -1,0 +1,256 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — ClinicFlow{% endblock %}
+{% block content %}
+
+<div class="flex flex-col sm:flex-row sm:items-center sm:justify-between mb-6 gap-2">
+    <div>
+        <h1 class="text-2xl font-bold text-slate-900">
+            {{ 'Clinic Operations Dashboard' if user.role == 'front_desk' else 'My Provider Dashboard' }}
+        </h1>
+        <p class="text-sm text-slate-500">
+            Today: <strong>{{ today_str }}</strong> · Clinic Clock: <strong>{{ now_str }}</strong>
+        </p>
+    </div>
+    <div class="flex gap-2">
+        <a href="/slots" class="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-semibold px-3.5 py-2 rounded-lg">
+            + Manage Slots
+        </a>
+        <a href="/appointments" class="bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold px-3.5 py-2 rounded-lg">
+            Book / View Appointments
+        </a>
+    </div>
+</div>
+
+<!-- Goal 10: 1-Hour Urgent & 24-Hour Upcoming Unconfirmed Alerts -->
+{% if urgent_1h or upcoming_24h %}
+<div class="space-y-3 mb-6">
+    {% if urgent_1h %}
+    <div class="bg-red-50 border-l-4 border-red-600 p-4 rounded-r-xl shadow-sm">
+        <div class="flex items-center justify-between mb-2">
+            <h2 class="text-sm font-bold text-red-900">
+                Urgent Alert: {{ urgent_1h|length }} Unconfirmed Appointment(s) Starting Within 1 Hour
+            </h2>
+            <span class="text-[11px] font-bold uppercase bg-red-600 text-white px-2 py-0.5 rounded">Action Required</span>
+        </div>
+        <div class="divide-y divide-red-200/70">
+            {% for item in urgent_1h %}
+            <div class="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                    <strong class="text-red-950">{{ item.appt.patient_name }}</strong>
+                    <span class="text-red-800">
+                        · {{ item.appt.start_time.strftime('%H:%M') }} (in {{ item.mins_away }} mins)
+                        · {{ item.appt.provider.name }}
+                        {% if item.appt.patient_contact %} · {{ item.appt.patient_contact }}{% endif %}
+                    </span>
+                </div>
+                <div class="flex items-center gap-2">
+                    <form method="post" action="/appointments/{{ item.appt.id }}/status" class="inline">
+                        <input type="hidden" name="new_status" value="confirmed">
+                        <button type="submit" class="bg-red-700 hover:bg-red-800 text-white font-semibold px-2.5 py-1 rounded">
+                            Confirm Now
+                        </button>
+                    </form>
+                    <a href="/appointments/{{ item.appt.id }}" class="text-red-900 font-semibold underline">Open</a>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
+    {% if upcoming_24h %}
+    <div class="bg-amber-50 border-l-4 border-amber-500 p-4 rounded-r-xl shadow-sm">
+        <div class="flex items-center justify-between mb-2">
+            <h2 class="text-sm font-bold text-amber-900">
+                24-Hour Reminder: {{ upcoming_24h|length }} Unconfirmed Appointment(s) Within Next 24 Hours
+            </h2>
+            <span class="text-[11px] font-bold uppercase bg-amber-500 text-white px-2 py-0.5 rounded">Follow Up</span>
+        </div>
+        <div class="divide-y divide-amber-200/70">
+            {% for item in upcoming_24h %}
+            <div class="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                    <strong class="text-amber-950">{{ item.appt.patient_name }}</strong>
+                    <span class="text-amber-800">
+                        · {{ item.appt.slot_date }} at {{ item.appt.start_time.strftime('%H:%M') }} (in ~{{ item.hours_away }}h)
+                        · {{ item.appt.provider.name }}
+                        {% if item.appt.patient_contact %} · {{ item.appt.patient_contact }}{% endif %}
+                    </span>
+                </div>
+                <div class="flex items-center gap-2">
+                    <form method="post" action="/appointments/{{ item.appt.id }}/status" class="inline">
+                        <input type="hidden" name="new_status" value="confirmed">
+                        <button type="submit" class="bg-amber-700 hover:bg-amber-800 text-white font-semibold px-2.5 py-1 rounded">
+                            Confirm
+                        </button>
+                    </form>
+                    <a href="/appointments/{{ item.appt.id }}" class="text-amber-900 font-semibold underline">Open</a>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+</div>
+{% else %}
+<div class="mb-6 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center justify-between">
+    <span><strong>All Clear:</strong> Zero unconfirmed appointments within the next 24 hours.</span>
+</div>
+{% endif %}
+
+<!-- Goal 8: Today's KPI Cards -->
+<div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+    <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <p class="text-xs font-semibold uppercase text-slate-400">Booked Today</p>
+        <p class="text-3xl font-bold text-slate-900 mt-1">{{ total_booked_today }}</p>
+        <p class="text-xs text-slate-500 mt-1">Active patient visits</p>
+    </div>
+
+    <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <p class="text-xs font-semibold uppercase text-slate-400">Completed / Checked In</p>
+        <p class="text-3xl font-bold text-emerald-600 mt-1">
+            {{ status_counts['completed'] + status_counts['checked_in'] }}
+        </p>
+        <p class="text-xs text-slate-500 mt-1">{{ status_counts['completed'] }} completed · {{ status_counts['checked_in'] }} in clinic</p>
+    </div>
+
+    <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <p class="text-xs font-semibold uppercase text-slate-400">Unconfirmed Today</p>
+        <p class="text-3xl font-bold text-amber-600 mt-1">{{ status_counts['requested'] }}</p>
+        <p class="text-xs text-slate-500 mt-1">{{ status_counts['confirmed'] }} confirmed today</p>
+    </div>
+
+    <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <p class="text-xs font-semibold uppercase text-slate-400">Open Slots Today</p>
+        <p class="text-3xl font-bold text-teal-600 mt-1">{{ open_slots_today }}</p>
+        <p class="text-xs text-slate-500 mt-1">Available for walk-ins</p>
+    </div>
+</div>
+
+<!-- Goal 8: Today's Status & Provider Breakdowns -->
+<div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+    <!-- Status Breakdown -->
+    <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <h2 class="text-base font-bold text-slate-900 mb-3">Today's Breakdown by Status</h2>
+        <div class="space-y-2.5 text-sm">
+            {% set status_labels = [
+                ('requested', 'Requested (Unconfirmed)', 'bg-amber-500'),
+                ('confirmed', 'Confirmed', 'bg-blue-500'),
+                ('checked_in', 'Checked In', 'bg-indigo-500'),
+                ('completed', 'Completed', 'bg-emerald-500'),
+                ('no_show', 'No Show', 'bg-rose-500'),
+                ('cancelled', 'Cancelled', 'bg-red-500')
+            ] %}
+            {% for key, label, color in status_labels %}
+            {% set cnt = status_counts[key] %}
+            {% set pct = ((cnt / total_booked_today) * 100)|round|int if total_booked_today > 0 else 0 %}
+            <div>
+                <div class="flex justify-between text-xs mb-1">
+                    <span class="font-medium text-slate-700">{{ label }}</span>
+                    <span class="font-bold text-slate-900">{{ cnt }} ({{ pct }}%)</span>
+                </div>
+                <div class="w-full bg-slate-100 rounded-full h-2">
+                    <div class="{{ color }} h-2 rounded-full" style="width: {{ pct }}%"></div>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+
+    <!-- Provider Breakdown -->
+    <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <h2 class="text-base font-bold text-slate-900 mb-3">Today's Breakdown by Provider</h2>
+        {% if provider_breakdown %}
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+                <thead class="bg-slate-50 text-slate-600 uppercase border-b border-slate-200">
+                    <tr>
+                        <th class="px-3 py-2">Provider</th>
+                        <th class="px-3 py-2 text-center">Total</th>
+                        <th class="px-3 py-2 text-center">Completed</th>
+                        <th class="px-3 py-2 text-center">Unconfirmed</th>
+                        <th class="px-3 py-2 text-center">No Show</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    {% for row in provider_breakdown %}
+                    <tr>
+                        <td class="px-3 py-2.5 font-semibold text-slate-900">{{ row.name }}</td>
+                        <td class="px-3 py-2.5 text-center font-bold">{{ row.total }}</td>
+                        <td class="px-3 py-2.5 text-center text-emerald-700">{{ row.completed }}</td>
+                        <td class="px-3 py-2.5 text-center text-amber-700">{{ row.unconfirmed }}</td>
+                        <td class="px-3 py-2.5 text-center text-rose-700">{{ row.no_show }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p class="text-sm text-slate-500 py-8 text-center">No booked appointments scheduled for today yet.</p>
+        {% endif %}
+    </div>
+</div>
+
+<!-- Goal 8: 8-Week No-Show Rate Trend Chart -->
+<div class="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between mb-4 gap-2">
+        <div>
+            <h2 class="text-base font-bold text-slate-900">8-Week No-Show Rate Trend</h2>
+            <p class="text-xs text-slate-500">Weekly percentage: No-Shows ÷ (Completed + No-Shows) across the last 8 weeks</p>
+        </div>
+        <div class="flex flex-wrap gap-2 text-[11px] text-slate-500">
+            {% for i in range(chart_labels|length) %}
+            <span class="bg-slate-100 px-2 py-0.5 rounded">{{ chart_labels[i] }}: <strong>{{ chart_counts[i] }}</strong></span>
+            {% endfor %}
+        </div>
+    </div>
+    <div class="h-64">
+        <canvas id="noShowChart"></canvas>
+    </div>
+</div>
+
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+    const ctx = document.getElementById("noShowChart");
+    if (!ctx) return;
+
+    new Chart(ctx, {
+        type: "bar",
+        data: {
+            labels: {{ chart_labels | tojson }},
+            datasets: [{
+                label: "No-Show Rate (%)",
+                data: {{ chart_rates | tojson }},
+                backgroundColor: "rgba(225, 29, 72, 0.75)",
+                borderColor: "rgb(225, 29, 72)",
+                borderWidth: 1,
+                borderRadius: 6
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            scales: {
+                y: {
+                    beginAtZero: true,
+                    max: 100,
+                    ticks: {
+                        callback: function (value) { return value + "%"; }
+                    }
+                }
+            },
+            plugins: {
+                legend: { display: false },
+                tooltip: {
+                    callbacks: {
+                        label: function (context) {
+                            return "No-Show Rate: " + context.parsed.y + "%";
+                        }
+                    }
+                }
+            }
+        }
+    });
+});
+</script>
+{% endblock %}
