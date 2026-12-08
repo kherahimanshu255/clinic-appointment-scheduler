@@ -8,15 +8,23 @@
         <p class="text-sm text-slate-500">Create single or recurring availability, manage open slots, and export daily schedules.</p>
     </div>
 
-    <!-- Single-Day CSV Export (Goal 7) -->
-    <form method="get" action="/slots/export-csv" class="flex items-center gap-2 bg-white p-2.5 rounded-lg border border-slate-200 shadow-sm">
-        <label class="text-xs font-semibold text-slate-600">Day CSV:</label>
-        <input type="date" name="export_date" value="{{ filter_date or today_str }}" required
-               class="text-sm border border-slate-300 rounded px-2 py-1">
-        <button type="submit" class="bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold px-3 py-1.5 rounded">
-            Export CSV
-        </button>
-    </form>
+    <div class="flex flex-wrap items-center gap-2">
+        <!-- Single-Day CSV Export (Goal 7) -->
+        <form method="get" action="/slots/export-csv" class="flex items-center gap-2 bg-white p-2.5 rounded-lg border border-slate-200 shadow-sm">
+            <label class="text-xs font-semibold text-slate-600">Day CSV:</label>
+            <input type="date" name="export_date" value="{{ filter_date or today_str }}" required
+                   class="text-sm border border-slate-300 rounded px-2 py-1">
+            <button type="submit" class="bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold px-3 py-1.5 rounded">
+                Export CSV
+            </button>
+        </form>
+
+        <!-- Stretch Goal 1: Printable Front-Desk Day Sheet -->
+        <a href="/slots/day-sheet?sheet_date={{ filter_date or today_str }}"
+           class="bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 shadow-sm text-xs font-semibold px-3.5 py-3 rounded-lg">
+            Print Day Sheet
+        </a>
+    </div>
 </div>
 
 {% if msg %}

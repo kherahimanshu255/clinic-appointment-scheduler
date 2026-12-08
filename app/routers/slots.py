@@ -346,3 +346,43 @@ def export_day_schedule_csv(
         media_type="text/csv",
         headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
+
+
+@router.get("/day-sheet", response_class=HTMLResponse)
+def printable_day_sheet(
+    request: Request,
+    sheet_date: str = Query(default=""),
+    provider_id: str = Query(default=""),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        parsed_date = date.fromisoformat(sheet_date) if sheet_date else date.today()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
+
+    providers = db.query(User).filter(User.role == "provider").order_by(User.name).all()
+
+    query = db.query(Appointment).filter(
+        Appointment.slot_date == parsed_date,
+        Appointment.is_archived == False,
+    )
+    if user.role == "provider":
+        query = query.filter(Appointment.provider_id == user.id)
+    elif provider_id.isdigit():
+        query = query.filter(Appointment.provider_id == int(provider_id))
+
+    rows = query.order_by(Appointment.start_time.asc(), Appointment.provider_id.asc()).all()
+
+    return templates.TemplateResponse(
+        request,
+        "day_sheet.html",
+        {
+            "user": user,
+            "providers": providers,
+            "selected_provider_id": provider_id,
+            "sheet_date": parsed_date.isoformat(),
+            "rows": rows,
+            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        },
+    )
