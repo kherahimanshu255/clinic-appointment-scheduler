@@ -1,0 +1,530 @@
+import math
+from datetime import date, datetime, timezone, timedelta
+from urllib.parse import quote
+
+from fastapi import APIRouter, Request, Form, Depends, HTTPException, Query
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import or_
+from sqlalchemy.orm import Session, joinedload
+
+from app.database import get_db
+from app.models import User, Appointment, VisitNote, AuditLog
+from app.auth import get_current_user, require_front_desk
+from app.routers.slots import has_time_collision
+
+router = APIRouter(prefix="/appointments")
+templates = Jinja2Templates(directory="app/templates")
+
+# Clinic local timezone (IST = UTC+5:30) so "scheduled time has passed" matches local clinic clock
+CLINIC_TZ = timezone(timedelta(hours=5, minutes=30))
+
+ALLOWED_TRANSITIONS = {
+    "open": ["requested"],
+    "requested": ["confirmed", "cancelled"],
+    "confirmed": ["checked_in", "cancelled", "no_show"],
+    "checked_in": ["completed"],
+    "completed": [],
+    "no_show": [],
+    "cancelled": [],
+}
+
+
+def can_access_appointment(user: User, appt: Appointment) -> bool:
+    if user.role == "front_desk":
+        return True
+    if appt.provider_id == user.id:
+        return True
+    return any(sp.id == user.id for sp in appt.supporting_providers)
+
+
+def log_audit(
+    db: Session,
+    appointment_id: int,
+    actor_id: int,
+    event_type: str,
+    old_value: str | None = None,
+    new_value: str | None = None,
+    details: str | None = None,
+):
+    db.add(
+        AuditLog(
+            appointment_id=appointment_id,
+            actor_id=actor_id,
+            event_type=event_type,
+            old_value=old_value,
+            new_value=new_value,
+            details=details,
+        )
+    )
+
+
+@router.get("", response_class=HTMLResponse)
+def list_appointments(
+    request: Request,
+    q: str = Query(""),
+    provider_id: str = Query(""),
+    status: str = Query(""),
+    date_from: str = Query(""),
+    date_to: str = Query(""),
+    sort_by: str = Query("datetime"),
+    sort_dir: str = Query("asc"),
+    page: int = Query(1, ge=1),
+    msg: str | None = Query(None),
+    err: str | None = Query(None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    page_size = 10
+    providers = db.query(User).filter(User.role == "provider").order_by(User.name).all()
+
+    query = (
+        db.query(Appointment)
+        .join(User, Appointment.provider_id == User.id)
+        .options(joinedload(Appointment.provider), joinedload(Appointment.supporting_providers))
+        .filter(Appointment.is_archived == False)
+    )
+
+    # Goal 1 & 5: Providers see only appointments where they are primary OR supporting provider
+    if user.role == "provider":
+        query = query.filter(
+            or_(
+                Appointment.provider_id == user.id,
+                Appointment.supporting_providers.any(User.id == user.id),
+            )
+        )
+
+    # Goal 6: Server-side search, filters, sorting & pagination
+    if q.strip():
+        query = query.filter(Appointment.patient_name.ilike(f"%{q.strip()}%"))
+
+    if provider_id.isdigit():
+        query = query.filter(Appointment.provider_id == int(provider_id))
+
+    if status.strip():
+        query = query.filter(Appointment.status == status.strip())
+    else:
+        query = query.filter(Appointment.status != "open")
+
+    if date_from:
+        try:
+            query = query.filter(Appointment.slot_date >= date.fromisoformat(date_from))
+        except ValueError:
+            pass
+
+    if date_to:
+        try:
+            query = query.filter(Appointment.slot_date <= date.fromisoformat(date_to))
+        except ValueError:
+            pass
+
+    total_matches = query.distinct().count()
+    total_pages = max(1, math.ceil(total_matches / page_size))
+    page = min(page, total_pages)
+
+    if sort_by == "status":
+        order_cols = [Appointment.status.desc() if sort_dir == "desc" else Appointment.status.asc()]
+    elif sort_by == "provider":
+        order_cols = [User.name.desc() if sort_dir == "desc" else User.name.asc()]
+    else:
+        if sort_dir == "desc":
+            order_cols = [Appointment.slot_date.desc(), Appointment.start_time.desc()]
+        else:
+            order_cols = [Appointment.slot_date.asc(), Appointment.start_time.asc()]
+
+    appointments = (
+        query.order_by(*order_cols)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+
+    # Open slots available to book
+    open_slots_q = db.query(Appointment).filter(
+        Appointment.status == "open",
+        Appointment.is_archived == False,
+    )
+    if user.role == "provider":
+        open_slots_q = open_slots_q.filter(Appointment.provider_id == user.id)
+    open_slots = (
+        open_slots_q.order_by(Appointment.slot_date.asc(), Appointment.start_time.asc())
+        .limit(50)
+        .all()
+    )
+
+    return templates.TemplateResponse(
+        request,
+        "appointments.html",
+        {
+            "user": user,
+            "providers": providers,
+            "appointments": appointments,
+            "open_slots": open_slots,
+            "q": q,
+            "provider_id": provider_id,
+            "status": status,
+            "date_from": date_from,
+            "date_to": date_to,
+            "sort_by": sort_by,
+            "sort_dir": sort_dir,
+            "page": page,
+            "total_pages": total_pages,
+            "total_matches": total_matches,
+            "msg": msg,
+            "err": err,
+        },
+    )
+
+
+@router.post("/book")
+def book_open_slot(
+    slot_id: int = Form(...),
+    patient_name: str = Form(...),
+    patient_contact: str = Form(""),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    slot = db.query(Appointment).filter(Appointment.id == slot_id).first()
+    if not slot or slot.is_archived:
+        return RedirectResponse(url="/appointments?err=" + quote("Slot not found or is archived."), status_code=303)
+
+    if user.role == "provider" and slot.provider_id != user.id:
+        raise HTTPException(status_code=403, detail="Providers can only book their own slots.")
+
+    if slot.status != "open":
+        return RedirectResponse(url="/appointments?err=" + quote("This slot is already booked."), status_code=303)
+
+    if not patient_name.strip():
+        return RedirectResponse(url="/appointments?err=" + quote("Patient name is required."), status_code=303)
+
+    # Goal 2: Same record transitions from open slot to requested appointment
+    slot.patient_name = patient_name.strip()
+    slot.patient_contact = patient_contact.strip() or None
+    slot.status = "requested"
+
+    log_audit(
+        db,
+        appointment_id=slot.id,
+        actor_id=user.id,
+        event_type="status_change",
+        old_value="open",
+        new_value="requested",
+        details=f"Booked for patient {slot.patient_name}",
+    )
+    db.commit()
+
+    return RedirectResponse(
+        url=f"/appointments/{slot.id}?msg=" + quote("Appointment booked in Requested status."),
+        status_code=303,
+    )
+
+
+@router.get("/{appointment_id}", response_class=HTMLResponse)
+def appointment_detail(
+    request: Request,
+    appointment_id: int,
+    msg: str | None = Query(None),
+    err: str | None = Query(None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    appt = (
+        db.query(Appointment)
+        .options(
+            joinedload(Appointment.provider),
+            joinedload(Appointment.supporting_providers),
+            joinedload(Appointment.notes).joinedload(VisitNote.author),
+            joinedload(Appointment.audit_logs).joinedload(AuditLog.actor),
+        )
+        .filter(Appointment.id == appointment_id)
+        .first()
+    )
+    if not appt:
+        raise HTTPException(status_code=404, detail="Appointment not found.")
+
+    if not can_access_appointment(user, appt):
+        raise HTTPException(status_code=403, detail="Access denied to this appointment.")
+
+    all_providers = db.query(User).filter(User.role == "provider").order_by(User.name).all()
+    supporting_ids = {sp.id for sp in appt.supporting_providers}
+    available_supporting = [
+        p for p in all_providers if p.id != appt.provider_id and p.id not in supporting_ids
+    ]
+
+    return templates.TemplateResponse(
+        request,
+        "appointment_detail.html",
+        {
+            "user": user,
+            "appt": appt,
+            "all_providers": all_providers,
+            "available_supporting": available_supporting,
+            "allowed_next": ALLOWED_TRANSITIONS.get(appt.status, []),
+            "msg": msg,
+            "err": err,
+        },
+    )
+
+
+@router.post("/{appointment_id}/status")
+def update_status(
+    appointment_id: int,
+    new_status: str = Form(...),
+    cancel_reason: str = Form(""),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    appt = (
+        db.query(Appointment)
+        .options(joinedload(Appointment.supporting_providers))
+        .filter(Appointment.id == appointment_id)
+        .first()
+    )
+    if not appt:
+        raise HTTPException(status_code=404, detail="Appointment not found.")
+
+    if not can_access_appointment(user, appt):
+        raise HTTPException(status_code=403, detail="Access denied to this appointment.")
+
+    old_status = appt.status
+    allowed = ALLOWED_TRANSITIONS.get(old_status, [])
+
+    # Goal 4: Strict state machine validation with clear server messages
+    if new_status == "cancelled":
+        if old_status in ["checked_in", "completed"]:
+            err = f"Illegal move: cannot cancel an appointment once it is '{old_status}'."
+            return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote(err), status_code=303)
+        if old_status not in ["requested", "confirmed"]:
+            err = f"Illegal move: cannot cancel from '{old_status}'."
+            return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote(err), status_code=303)
+        if not cancel_reason.strip():
+            err = "Cancellation rejected: a cancellation reason is mandatory."
+            return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote(err), status_code=303)
+
+    elif new_status not in allowed:
+        err = f"Illegal transition: cannot move from '{old_status}' to '{new_status}'."
+        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote(err), status_code=303)
+
+    if new_status == "no_show":
+        scheduled_dt = datetime.combine(appt.slot_date, appt.start_time, tzinfo=CLINIC_TZ)
+        now_clinic = datetime.now(CLINIC_TZ)
+        if now_clinic <= scheduled_dt:
+            err = "Illegal move: cannot mark No Show before the scheduled appointment start time has passed."
+            return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote(err), status_code=303)
+
+    appt.status = new_status
+    if new_status == "cancelled":
+        appt.cancel_reason = cancel_reason.strip()
+        log_audit(
+            db,
+            appointment_id=appt.id,
+            actor_id=user.id,
+            event_type="cancelled",
+            old_value=old_status,
+            new_value="cancelled",
+            details=f"Reason: {appt.cancel_reason}",
+        )
+    else:
+        log_audit(
+            db,
+            appointment_id=appt.id,
+            actor_id=user.id,
+            event_type="status_change",
+            old_value=old_status,
+            new_value=new_status,
+        )
+
+    db.commit()
+    return RedirectResponse(
+        url=f"/appointments/{appt.id}?msg=" + quote(f"Status updated to '{new_status}'."),
+        status_code=303,
+    )
+
+
+@router.post("/{appointment_id}/reassign")
+def reassign_primary_provider(
+    appointment_id: int,
+    new_provider_id: int = Form(...),
+    user: User = Depends(require_front_desk),  # Goal 1: Front-desk only
+    db: Session = Depends(get_db),
+):
+    appt = (
+        db.query(Appointment)
+        .options(joinedload(Appointment.provider), joinedload(Appointment.supporting_providers))
+        .filter(Appointment.id == appointment_id)
+        .first()
+    )
+    if not appt:
+        raise HTTPException(status_code=404, detail="Appointment not found.")
+
+    if new_provider_id == appt.provider_id:
+        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote("Already assigned to this provider."), status_code=303)
+
+    target = db.query(User).filter(User.id == new_provider_id, User.role == "provider").first()
+    if not target:
+        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote("Invalid provider."), status_code=303)
+
+    conflict = has_time_collision(db, new_provider_id, appt.slot_date, appt.start_time, appt.duration_mins, exclude_id=appt.id)
+    if conflict:
+        err = f"Cannot reassign: {target.name} has a conflicting slot at {conflict.start_time.strftime('%H:%M')}."
+        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote(err), status_code=303)
+
+    old_name = appt.provider.name
+    # If target was listed as a supporting provider, promote them cleanly
+    appt.supporting_providers = [sp for sp in appt.supporting_providers if sp.id != new_provider_id]
+    appt.provider_id = new_provider_id
+
+    log_audit(
+        db,
+        appointment_id=appt.id,
+        actor_id=user.id,
+        event_type="provider_reassigned",
+        old_value=old_name,
+        new_value=target.name,
+        details=f"Reassigned primary provider from {old_name} to {target.name}",
+    )
+    db.commit()
+    return RedirectResponse(url=f"/appointments/{appt.id}?msg=" + quote(f"Reassigned to {target.name}."), status_code=303)
+
+
+@router.post("/{appointment_id}/care-team/add")
+def add_supporting_provider(
+    appointment_id: int,
+    supporting_provider_id: int = Form(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    appt = (
+        db.query(Appointment)
+        .options(joinedload(Appointment.supporting_providers))
+        .filter(Appointment.id == appointment_id)
+        .first()
+    )
+    if not appt:
+        raise HTTPException(status_code=404, detail="Appointment not found.")
+
+    if not can_access_appointment(user, appt):
+        raise HTTPException(status_code=403, detail="Access denied.")
+
+    if supporting_provider_id == appt.provider_id:
+        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote("Primary provider is already on this appointment."), status_code=303)
+
+    target = db.query(User).filter(User.id == supporting_provider_id, User.role == "provider").first()
+    if not target:
+        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote("Invalid provider."), status_code=303)
+
+    if any(sp.id == supporting_provider_id for sp in appt.supporting_providers):
+        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote("Provider is already on the care team."), status_code=303)
+
+    appt.supporting_providers.append(target)
+    log_audit(
+        db,
+        appointment_id=appt.id,
+        actor_id=user.id,
+        event_type="care_team_added",
+        new_value=target.name,
+        details=f"Added {target.name} as supporting provider",
+    )
+    db.commit()
+    return RedirectResponse(url=f"/appointments/{appt.id}?msg=" + quote(f"Added {target.name} to care team."), status_code=303)
+
+
+@router.post("/{appointment_id}/care-team/{provider_id}/remove")
+def remove_supporting_provider(
+    appointment_id: int,
+    provider_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    appt = (
+        db.query(Appointment)
+        .options(joinedload(Appointment.supporting_providers))
+        .filter(Appointment.id == appointment_id)
+        .first()
+    )
+    if not appt:
+        raise HTTPException(status_code=404, detail="Appointment not found.")
+
+    if not can_access_appointment(user, appt):
+        raise HTTPException(status_code=403, detail="Access denied.")
+
+    target = next((sp for sp in appt.supporting_providers if sp.id == provider_id), None)
+    if not target:
+        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote("Provider not in care team."), status_code=303)
+
+    appt.supporting_providers = [sp for sp in appt.supporting_providers if sp.id != provider_id]
+    log_audit(
+        db,
+        appointment_id=appt.id,
+        actor_id=user.id,
+        event_type="care_team_removed",
+        old_value=target.name,
+        details=f"Removed {target.name} from care team",
+    )
+    db.commit()
+    return RedirectResponse(url=f"/appointments/{appt.id}?msg=" + quote(f"Removed {target.name} from care team."), status_code=303)
+
+
+@router.post("/{appointment_id}/notes")
+def add_visit_note(
+    appointment_id: int,
+    content: str = Form(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    # Goal 3: Providers add visit notes on their appointments
+    if user.role != "provider":
+        raise HTTPException(status_code=403, detail="Only providers can write visit notes.")
+
+    appt = (
+        db.query(Appointment)
+        .options(joinedload(Appointment.supporting_providers))
+        .filter(Appointment.id == appointment_id)
+        .first()
+    )
+    if not appt:
+        raise HTTPException(status_code=404, detail="Appointment not found.")
+
+    if not can_access_appointment(user, appt):
+        raise HTTPException(status_code=403, detail="You are not assigned to this appointment.")
+
+    if not content.strip():
+        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote("Visit note cannot be empty."), status_code=303)
+
+    note = VisitNote(appointment_id=appt.id, author_id=user.id, content=content.strip())
+    db.add(note)
+
+    # Goal 9: Record note addition in immutable timeline
+    log_audit(
+        db,
+        appointment_id=appt.id,
+        actor_id=user.id,
+        event_type="note_added",
+        details=f"Visit note added by {user.name}",
+    )
+    db.commit()
+    return RedirectResponse(url=f"/appointments/{appt.id}?msg=" + quote("Visit note added."), status_code=303)
+
+
+@router.post("/{appointment_id}/notes/{note_id}/edit")
+def edit_visit_note(
+    appointment_id: int,
+    note_id: int,
+    content: str = Form(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    note = db.query(VisitNote).filter(VisitNote.id == note_id, VisitNote.appointment_id == appointment_id).first()
+    if not note:
+        raise HTTPException(status_code=404, detail="Visit note not found.")
+
+    # Goal 3: Strictly enforced on server — only the author who wrote it can edit
+    if note.author_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the provider who wrote this note can edit it.")
+
+    if not content.strip():
+        return RedirectResponse(url=f"/appointments/{appointment_id}?err=" + quote("Visit note cannot be empty."), status_code=303)
+
+    note.content = content.strip()
+    db.commit()
+    return RedirectResponse(url=f"/appointments/{appointment_id}?msg=" + quote("Visit note updated."), status_code=303)

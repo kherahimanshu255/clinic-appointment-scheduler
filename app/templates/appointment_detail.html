@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% block title %}Appointment #{{ appt.id }} — ClinicFlow{% endblock %}
+{% block content %}
+
+<div class="mb-4">
+    <a href="/appointments" class="text-xs font-semibold text-teal-700 hover:underline">← Back to Appointments</a>
+</div>
+
+{% if msg %}
+<div class="mb-4 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-800">{{ msg }}</div>
+{% endif %}
+{% if err %}
+<div class="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700">{{ err }}</div>
+{% endif %}
+
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+    <!-- Left 2 Columns: Status Machine, Care Team & Visit Notes -->
+    <div class="lg:col-span-2 space-y-6">
+        <!-- Appointment Summary & Status Transitions (Goal 4) -->
+        <div class="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
+            <div class="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4 mb-4">
+                <div>
+                    <span class="text-xs uppercase tracking-wider text-slate-400 font-semibold">Appointment #{{ appt.id }}</span>
+                    <h1 class="text-xl font-bold text-slate-900">{{ appt.patient_name or 'Unbooked Slot' }}</h1>
+                    <p class="text-sm text-slate-600">
+                        {{ appt.slot_date }} · {{ appt.start_time.strftime('%H:%M') }} ({{ appt.duration_mins }} mins)
+                        {% if appt.patient_contact %} · Contact: {{ appt.patient_contact }}{% endif %}
+                    </p>
+                </div>
+                <span class="text-sm font-bold px-3 py-1 rounded-full bg-slate-900 text-white">
+                    {{ appt.status }}
+                </span>
+            </div>
+
+            {% if appt.cancel_reason %}
+            <div class="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
+                <strong>Cancellation Reason:</strong> {{ appt.cancel_reason }}
+            </div>
+            {% endif %}
+
+            <h2 class="text-xs font-bold uppercase text-slate-500 mb-2">Status Actions</h2>
+            <div class="flex flex-wrap items-center gap-2 mb-4">
+                {% for next_st in allowed_next if next_st != 'cancelled' %}
+                <form method="post" action="/appointments/{{ appt.id }}/status">
+                    <input type="hidden" name="new_status" value="{{ next_st }}">
+                    <button type="submit"
+                            class="px-3.5 py-2 rounded-lg text-xs font-semibold text-white transition
+                            {{ 'bg-rose-600 hover:bg-rose-700' if next_st == 'no_show' else 'bg-teal-600 hover:bg-teal-700' }}">
+                        Mark as {{ next_st.replace('_', ' ').title() }}
+                    </button>
+                </form>
+                {% endfor %}
+            </div>
+
+            <!-- Cancellation Form (Only permitted before checked_in, requires reason) -->
+            {% if 'cancelled' in allowed_next %}
+            <form method="post" action="/appointments/{{ appt.id }}/status" class="pt-3 border-t border-slate-100 flex flex-col sm:flex-row gap-2">
+                <input type="hidden" name="new_status" value="cancelled">
+                <input type="text" name="cancel_reason" required placeholder="Mandatory cancellation reason..."
+                       class="flex-1 text-xs border border-slate-300 rounded-lg px-3 py-2">
+                <button type="submit" class="bg-red-600 hover:bg-red-700 text-white text-xs font-semibold px-4 py-2 rounded-lg">
+                    Cancel Appointment
+                </button>
+            </form>
+            {% endif %}
+        </div>
+
+        <!-- Care Team & Primary Reassignment (Goals 1 & 5) -->
+        <div class="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
+            <h2 class="text-base font-bold text-slate-900 mb-3">Care Team</h2>
+
+            <div class="mb-4 text-sm">
+                <span class="text-slate-500">Primary Scheduling Provider:</span>
+                <strong class="text-slate-900">{{ appt.provider.name }}</strong>
+                <span class="text-xs text-slate-500">({{ appt.provider.specialty or 'General' }})</span>
+            </div>
+
+            {% if user.role == 'front_desk' %}
+            <form method="post" action="/appointments/{{ appt.id }}/reassign" class="mb-5 pb-4 border-b border-slate-100 flex flex-wrap items-center gap-2 text-xs">
+                <label class="font-medium text-slate-600">Reassign Primary Provider:</label>
+                <select name="new_provider_id" class="border border-slate-300 rounded-lg px-2.5 py-1.5">
+                    {% for p in all_providers if p.id != appt.provider_id %}
+                    <option value="{{ p.id }}">{{ p.name }}</option>
+                    {% endfor %}
+                </select>
+                <button type="submit" class="bg-slate-800 hover:bg-slate-900 text-white font-semibold px-3 py-1.5 rounded-lg">
+                    Reassign
+                </button>
+            </form>
+            {% endif %}
+
+            <h3 class="text-xs font-bold uppercase text-slate-500 mb-2">Supporting Providers</h3>
+            <div class="flex flex-wrap gap-2 mb-3">
+                {% for sp in appt.supporting_providers %}
+                <span class="inline-flex items-center gap-2 bg-teal-50 border border-teal-200 text-teal-900 text-xs font-medium px-3 py-1 rounded-full">
+                    {{ sp.name }}
+                    <form method="post" action="/appointments/{{ appt.id }}/care-team/{{ sp.id }}/remove" class="inline">
+                        <button type="submit" class="text-teal-700 hover:text-red-600 font-bold" title="Remove">×</button>
+                    </form>
+                </span>
+                {% else %}
+                <span class="text-xs text-slate-400">No supporting providers assigned yet.</span>
+                {% endfor %}
+            </div>
+
+            {% if available_supporting %}
+            <form method="post" action="/appointments/{{ appt.id }}/care-team/add" class="flex items-center gap-2 text-xs">
+                <select name="supporting_provider_id" class="border border-slate-300 rounded-lg px-2.5 py-1.5">
+                    {% for p in available_supporting %}
+                    <option value="{{ p.id }}">{{ p.name }} ({{ p.specialty or 'General' }})</option>
+                    {% endfor %}
+                </select>
+                <button type="submit" class="bg-teal-600 hover:bg-teal-700 text-white font-semibold px-3 py-1.5 rounded-lg">
+                    + Add Supporting Provider
+                </button>
+            </form>
+            {% endif %}
+        </div>
+
+        <!-- Visit Notes (Goal 3: Author-Only Editing) -->
+        <div class="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
+            <h2 class="text-base font-bold text-slate-900 mb-3">Visit Notes ({{ appt.notes|length }})</h2>
+
+            <div class="space-y-4 mb-5">
+                {% for note in appt.notes %}
+                <div class="p-4 rounded-lg bg-slate-50 border border-slate-200">
+                    <div class="flex items-center justify-between text-xs text-slate-500 mb-2">
+                        <strong>{{ note.author.name }}</strong>
+                        <span>{{ note.created_at.strftime('%Y-%m-%d %H:%M UTC') }}</span>
+                    </div>
+                    <p class="text-sm text-slate-800 whitespace-pre-line">{{ note.content }}</p>
+
+                    {% if user.id == note.author_id %}
+                    <details class="mt-2">
+                        <summary class="text-xs text-teal-700 font-semibold cursor-pointer hover:underline">Edit my note</summary>
+                        <form method="post" action="/appointments/{{ appt.id }}/notes/{{ note.id }}/edit" class="mt-2 space-y-2">
+                            <textarea name="content" rows="3" required class="w-full text-sm border border-slate-300 rounded-lg p-2">{{ note.content }}</textarea>
+                            <button type="submit" class="bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold px-3 py-1.5 rounded-lg">
+                                Save Changes
+                            </button>
+                        </form>
+                    </details>
+                    {% endif %}
+                </div>
+                {% else %}
+                <p class="text-xs text-slate-400">No visit notes recorded yet.</p>
+                {% endfor %}
+            </div>
+
+            {% if user.role == 'provider' %}
+            <form method="post" action="/appointments/{{ appt.id }}/notes" class="space-y-2 border-t border-slate-100 pt-4">
+                <label class="block text-xs font-bold uppercase text-slate-500">Add Clinical Observation</label>
+                <textarea name="content" rows="3" required placeholder="Enter visit observations..."
+                          class="w-full text-sm border border-slate-300 rounded-lg p-2.5"></textarea>
+                <button type="submit" class="bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold px-4 py-2 rounded-lg">
+                    Save Visit Note
+                </button>
+            </form>
+            {% else %}
+            <p class="text-xs text-slate-400 italic">Only assigned providers can add visit notes.</p>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- Right Column: Immutable Audit Timeline (Goal 9) -->
+    <div class="bg-white p-6 rounded-xl border border-slate-200 shadow-sm h-fit">
+        <div class="flex items-center justify-between mb-4">
+            <h2 class="text-base font-bold text-slate-900">Audit Timeline</h2>
+            <span class="text-[11px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded font-medium">Immutable</span>
+        </div>
+
+        <ol class="relative border-l border-slate-200 ml-2 space-y-5">
+            {% for log in appt.audit_logs %}
+            <li class="ml-4">
+                <div class="absolute w-2.5 h-2.5 bg-teal-600 rounded-full -left-1.5 mt-1.5 border border-white"></div>
+                <time class="block text-[11px] text-slate-400">
+                    {{ log.created_at.strftime('%Y-%m-%d %H:%M UTC') }} · {{ log.actor.name }}
+                </time>
+                <p class="text-xs font-semibold text-slate-800 mt-0.5">
+                    {% if log.event_type == 'status_change' %}
+                        Status: <span class="text-slate-500">{{ log.old_value }}</span> → <span class="text-teal-700">{{ log.new_value }}</span>
+                    {% elif log.event_type == 'cancelled' %}
+                        Cancelled (from {{ log.old_value }})
+                    {% elif log.event_type == 'provider_reassigned' %}
+                        Primary Reassigned: {{ log.old_value }} → {{ log.new_value }}
+                    {% elif log.event_type == 'care_team_added' %}
+                        Added Supporting Provider: {{ log.new_value }}
+                    {% elif log.event_type == 'care_team_removed' %}
+                        Removed Supporting Provider: {{ log.old_value }}
+                    {% elif log.event_type == 'note_added' %}
+                        Visit Note Added
+                    {% else %}
+                        {{ log.event_type }}
+                    {% endif %}
+                </p>
+                {% if log.details %}
+                <p class="text-xs text-slate-600 mt-0.5">{{ log.details }}</p>
+                {% endif %}
+            </li>
+            {% else %}
+            <li class="ml-4 text-xs text-slate-400">No events logged yet.</li>
+            {% endfor %}
+        </ol>
+    </div>
+</div>
+{% endblock %}
