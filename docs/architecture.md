@@ -5,7 +5,7 @@ ClinicFlow is built as a **server-rendered, modular monolith** using **FastAPI**
 
 * **Backend Runtime:** Python 3 with **FastAPI** (`app/main.py`) and **Uvicorn** ASGI server.
 * **Persistence & ORM:** **SQLAlchemy 2.x** (`app/database.py`, `app/models.py`) connected to managed **PostgreSQL 15+ (Supabase)** via connection pooling (`pool_pre_ping=True`).
-* **Authentication & Session Layer:** Signed, HTTP-only session cookies via `itsdangerous.URLSafeSerializer` (`app/auth.py`) paired with `bcrypt` password hashing.
+* **Authentication & Session Layer:** Signed, HTTP-only session cookies via `itsdangerous.URLSafeTimedSerializer` (`app/auth.py`) paired with `bcrypt` password hashing.
 * **Presentation Layer:** Server-side **Jinja2** templates (`app/templates/`) styled with **Tailwind CSS** and enhanced with **Chart.js** for executive analytics.
 * **Cloud Deployment:** Hosted on **Render** (stateless web container) reading `DATABASE_URL` and `SECRET_KEY` from environment variables.
 

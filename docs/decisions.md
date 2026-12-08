@@ -32,7 +32,7 @@ This document records the core technical, security, and product tradeoffs made w
 * **Context:** Needed stateless session persistence across Render container restarts without managing a server-side Redis session store.
 * **Options Considered:**
   1. Bearer JWTs stored in `localStorage`.
-  2. HMAC-signed HTTP-only cookies (`clinic_session`) via `itsdangerous.URLSafeSerializer`.
+  2. HMAC-signed HTTP-only cookies (`clinic_session`) via `itsdangerous.URLSafeTimedSerializer`.
 * **Decision:** Chosen **Option 2 (Signed HTTP-Only Cookies)**.
 * **Rationale & Tradeoffs:**
   * *Pros:* `httponly=True` and `samesite="lax"` protect session tokens from XSS script reads (`document.cookie`) and CSRF cross-origin POSTs, while remaining completely stateless on the backend.
