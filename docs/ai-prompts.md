@@ -1,52 +1,125 @@
-# AI Collaboration & Prompt Log — ClinicFlow
+# AI prompts
 
-## 1. Collaboration Approach
-AI (Gemini) was used as an **iterative pair-programming and architectural review partner** across five scoped sessions, while all environment setup, Supabase PostgreSQL provisioning, local execution, multi-account manual QA (`desk@clinic.com`, `dr.sharma@clinic.com`, `dr.nair@clinic.com`), Git version control, and Render cloud deployment were executed and verified directly.
+I used Gemini in one long chat (and Claude for the final repository audit), split into sessions. I did the setup, local runs, Git commits, Render deploy and all testing myself, logging in as `desk@clinic.com`, `dr.sharma@clinic.com` and `dr.nair@clinic.com`. Prompts are trimmed from what I actually typed (many were dictated, so the wording is rough).
 
-Rather than requesting the entire application in a single unstructured prompt, the build was paced into **five sequential vertical slices**—verifying database schema, RBAC boundaries, state-machine edge cases, analytics, and deployment before advancing to the next milestone.
+## Session 1: Choosing the stack
 
----
+### Prompt
 
-## 2. Session-by-Session Prompt & Outcome Log
+> My preferred stack would be Python plus FastAPI maybe, you might suggest. Please reason using the LLM council method and do not just agree with me of whatever I say.
 
-### Session 1: Stack Selection, Schema & Authentication Foundation
-* **Role & Stack Tradeoff Analysis:**
-  * *Prompt:* *"Evaluate Python + FastAPI + PostgreSQL with server-rendered HTML (Jinja2, HTMX, Tailwind) versus a split SPA architecture for a 12-hour clinic scheduling build, weighing both transactional backend requirements and API engineering best practices."*
-  * *Outcome:* Adopted a modular FastAPI + SQLAlchemy + Jinja2 monolith connected to Supabase PostgreSQL (`users`, `appointments`, `appointment_supporting_providers`, `visit_notes`, `audit_logs`), avoiding CORS and dual-deployment overhead while keeping all RBAC, `bcrypt` authentication, signed HTTP-only cookies, and state validation strictly on the server.
+Then, after the AI's reply:
 
-### Session 2: Availability Slots, Collision Logic & CSV Export
-* **Slot Lifecycle, Bulk Generation & CSV Streaming:**
-  * *Prompt:* *"Implement slot management in `app/routers/slots.py` with minute-level time-overlap collision detection, edit locking once booked, soft archiving with restore, a front-desk recurring weekday bulk generator reporting created vs. skipped slots, and a single-day `.csv` schedule export."*
-  * *Outcome:* Built `has_time_collision()` using `[start_min, end_min)` interval math, server-enforced provider isolation (`403` if a provider attempts to create/edit/archive another provider's slot), bulk generation conflict reports, and memory-streamed CSV downloads.
-* **Archived Slots Filter UX Fix:**
-  * *Prompt:* *"Toggling the `Show Archived` checkbox in `slots.html` does not reveal archived slots until clicking Filter manually—update the template so archived slots appear immediately on toggle."*
-  * *Outcome:* Added `onchange="this.form.submit()"` to the filter controls in `app/templates/slots.html` and verified archive/restore behavior across both roles.
+> We will go with FastAPI + PostgreSQL + HTML using HTMX and Tailwind.
 
-### Session 3: Clinical Lifecycle, Security Review & QA Edge-Case Fixes
-* **Booking, State Machine, Care Team, Notes & Immutable Audit Trail:**
-  * *Prompt:* *"Build `app/routers/appointments.py` supporting single-record slot booking (`open → requested`), strict `ALLOWED_TRANSITIONS` validation (`no_show` blocked until scheduled start time passes in IST; `cancelled` blocked after `checked_in` and requiring a reason), many-to-many care-team assignments, author-only visit notes, append-only `audit_logs`, and server-side search/filter/sort/pagination."*
-  * *Outcome:* Implemented the complete clinical workflow and verified server-side enforcement across all three demo accounts.
-* **Authentication Enumeration Security Check:**
-  * *Prompt:* *"When entering an invalid email or password at `/login`, the app returns a generic `'Invalid email or password'` message rather than specifying which field failed—verify whether this should remain generic as a security control."*
-  * *Outcome:* Confirmed that returning an identical `401` error for unknown emails and wrong passwords prevents OWASP account enumeration attacks and retained the behavior.
-* **Care-Team Permission Boundaries (QA Catch):**
-  * *Prompt:* *"During cross-account testing between Dr. Sharma (primary) and Dr. Nair (supporting), verify whether a supporting provider should be able to remove teammates or invite third parties onto another primary provider's appointment, and restrict care-team invites and removals accordingly."*
-  * *Outcome:* Tightened `add_supporting_provider` and `remove_supporting_provider` in `app/routers/appointments.py` (and matching UI controls in `appointment_detail.html`) so only `front_desk` or the primary scheduling provider (`appt.provider_id == user.id`) can add or remove teammates, while supporting providers can only remove themselves (`provider_id == user.id`).
-* **Booking Dropdown Same-Day Past-Slot Filter (QA Catch):**
-  * *Prompt:* *"During local testing on `/appointments`, earlier time slots on the current day are still appearing in the booking dropdown even after filtering `slot_date >= today_clinic`. Update `app/routers/appointments.py` so only strictly future dates and future hours today (in IST) are selectable."*
-  * *Outcome:* Updated the `open_slots` query in `list_appointments` to check `slot_date > today_clinic OR (slot_date == today_clinic AND start_time > current_time_clinic)` using `CLINIC_TZ = UTC+5:30`.
+### What I got
 
-### Session 4–5: Executive Dashboard, Scope Prioritization & Startup Seeding
-* **Role-Scoped Dashboard & 24h/1h Unconfirmed Alerts:**
-  * *Prompt:* *"Build `app/routers/dashboard.py` and `dashboard.html` so front-desk users see clinic-wide KPIs, status/provider breakdowns, an 8-week weekly no-show trend chart, and `≤ 1h` urgent / `≤ 24h` upcoming unconfirmed alert banners, while providers see metrics scoped to appointments where they are primary or supporting."*
-  * *Outcome:* Implemented `_scope_query()` role filtering, zero-division-safe weekly no-show rate calculations in Chart.js, and 1-click confirmation forms on alert rows.
-* **Release Prioritization & Idempotent Startup Seeding:**
-  * *Prompt:* *"Evaluate whether to build optional stretch goals before deployment or lock in production deployment and documentation for the 10 core goals first, and analyze the tradeoffs of running an idempotent `seed_demo_data()` hook during `app/main.py` startup versus manual CLI seeding."*
-  * *Outcome:* Deferred stretch goals to protect core reliability within the 12-hour budget, wired idempotent marker-checked seeding (`Aarav Kulkarni (Demo)`) into `app/main.py` so fresh PostgreSQL instances self-populate on boot without duplicating rows, and verified the live deployment on Render.
+A critique of my preferred stack and a recommendation of FastAPI + Jinja2 + HTMX + Tailwind on Supabase PostgreSQL as one Render service, avoiding a separate frontend and CORS.
 
----
+### What I corrected
 
-## 3. Summary of Where Human Oversight Directed the Build
-1. **Incremental Pacing & Regression Gates:** Enforced strict session checkpoints—testing every route across `desk@clinic.com`, `dr.sharma@clinic.com`, and `dr.nair@clinic.com` and committing working milestones to Git before introducing new features.
-2. **Catching Real-World Scheduling & RBAC Edge Cases:** Identified same-day past hours in the booking dropdown, archived-slot filter behavior, and supporting-provider removal/invite boundaries through hands-on cross-account testing.
-3. **Production Deployment & Environment Hygiene:** Managed `.env` secret isolation, Supabase IPv4 connection pooling (`pooler.supabase.com`), and Render cloud configuration (`https://clinic-appointment-scheduler-gnks.onrender.com`).
+I did not accept the first answer unchallenged: I asked for the trade-offs, then chose the stack myself and kept the build to the 10 core goals, committing per feature.
+
+## Session 2: Slot management
+
+### Prompt
+
+> I archived two slots and upon toggling the show archived, they are not showing and I can't restore them.
+
+### What I got
+
+A slots page where the archived toggle did nothing until the filter button was clicked.
+
+### What I corrected
+
+I got a replacement `slots.html` that submits on toggle, then tested archive and restore as both front desk and a provider.
+
+## Session 3: Appointments and cross-account QA
+
+### Prompt
+
+> I logged in both as Arjun Sharma and Meena Nair, and both of them can actually remove [...] Meena Nair as a supporting provider on one of the Dr. Arjun Sharma's appointments. Is this allowed or should be allowed? [...] on the past appointment, I booked, confirmed, checked in, and completed it [...] and then I was able to book it again in another patient's name.
+
+### What I got
+
+A list of the bugs and expected behaviours from my test run. Care-team removal had no permission check.
+
+### What I corrected
+
+I committed the first version, then fixed it in a separate commit: only front desk or the primary provider can add or remove teammates, and a supporting provider can only remove themselves.
+
+### Prompt
+
+> Does the secondary or additional provider, for example, Meena Nair here, can add herself into the appointment of other primary provider?
+
+### What I got
+
+Confirmation that invites were also unrestricted.
+
+### What I corrected
+
+I restricted adding as well, in `appointments.py` and in the buttons shown in `appointment_detail.html`.
+
+### Prompt
+
+> I logged in from front desk and the past slots are still in the appointments page drop down menu.
+
+### What I got
+
+A first fix that only filtered by date, so earlier hours today still appeared.
+
+### What I corrected
+
+I asked for the full `appointments.py` again. The second version compares date and start time in IST, and I re-tested as front desk. I then reported that earlier slots of the same day were gone.
+
+### Prompt
+
+> Whenever I put on the wrong password or email at login, it shows invalid email or password [...] Do you think this is a safety feature or we should change it to specificity?
+
+### What I got
+
+An explanation that identical errors prevent account enumeration.
+
+### What I corrected
+
+I kept the generic message and identical 401 response.
+
+## Session 5: Seeding and deployment
+
+### Prompt
+
+> What's the advantage of this optional extra safety that we [...] render [...] automatically from the saved main.py file instead of rendering it from Supabase?
+
+### What I got
+
+An explanation that calling `seed_demo_data()` in `main.py` makes a fresh database populate itself on boot, instead of relying on someone running the seed script by hand.
+
+### What I corrected
+
+I adopted idempotent seeding in `main.py`, asked for the full updated file, and checked it on the deployed Render link.
+
+## Session 6: Stretch goals and audit
+
+### Prompt
+
+> In creating new slots, I can still create past slots, but then fixing that appointment in that new slot for new patients, that past slot is not available as we fixed earlier.
+
+### What I got
+
+Agreement that this was a gap: `/appointments` hid past slots but `/slots` still allowed creating them.
+
+### What I corrected
+
+I got full `slots.py` and `slots.html` with a server-side past-time guard for create, edit and bulk generate, then re-tested all three.
+
+### Prompt (via Claude)
+
+> I have added all the starter instruction files and via git ingest the entire repository of my final project. I want you to audit the code and documentation line by line so that it matches the starter instructions, every technicality and every documentation detail.
+
+### What I got
+
+A line-by-line audit from Claude comparing the repository code and schema against the starter instructions and documentation, flagging discrepancies in state transitions, collision checks, alert visibility, pagination/CSV/auth edge cases, and documentation alignment.
+
+### What I corrected
+
+I reviewed every finding and applied targeted fixes to the code, templates, and documentation so they stay consistent with each other and with the project requirements.

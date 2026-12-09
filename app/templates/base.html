@@ -5,7 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}Clinic Scheduler{% endblock %}</title>
     <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://unpkg.com/htmx.org@1.9.12"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col">
@@ -13,7 +12,14 @@
     <nav class="bg-white border-b border-slate-200 px-6 py-3 flex items-center justify-between shadow-sm">
         <div class="flex items-center space-x-6">
             <a href="/dashboard" class="font-bold text-lg text-teal-700">ClinicFlow</a>
-            <a href="/dashboard" class="text-sm font-medium text-slate-600 hover:text-teal-700">Dashboard</a>
+            <a href="/dashboard" class="text-sm font-medium text-slate-600 hover:text-teal-700 inline-flex items-center gap-1.5">
+                Dashboard
+                {% if request.state.active_alert_count and request.state.active_alert_count > 0 %}
+                <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-red-600 text-white" title="Active Unconfirmed Alerts">
+                    {{ request.state.active_alert_count }}
+                </span>
+                {% endif %}
+            </a>
             <a href="/slots" class="text-sm font-medium text-slate-600 hover:text-teal-700">Slots & Availability</a>
             <a href="/appointments" class="text-sm font-medium text-slate-600 hover:text-teal-700">Appointments</a>
         </div>

@@ -11,12 +11,11 @@ Stores front-desk administrators and clinical providers.
 | :--- | :--- | :--- | :--- |
 | `id` | `INTEGER` | `PRIMARY KEY`, indexed | Auto-incrementing user ID |
 | `name` | `VARCHAR(120)` | `NOT NULL` | Full display name (e.g., `Dr. Arjun Sharma`) |
-| `email` | `VARCHAR(255)` | `UNIQUE`, `NOT NULL`, indexed | Login identifier |
+| `email` | `VARCHAR(150)` | `UNIQUE`, `NOT NULL`, indexed | Login identifier |
 | `password_hash` | `VARCHAR(255)` | `NOT NULL` | `bcrypt` hash generated via `passlib` |
-| `role` | `VARCHAR(30)` | `NOT NULL` | `'front_desk'` or `'provider'` |
-| `specialty` | `VARCHAR(120)` | `NULLABLE` | Clinical specialty (e.g., `Physical Therapy`, `Dentistry`); `NULL` for front desk |
-| `is_active` | `BOOLEAN` | `NOT NULL`, default `TRUE` | Active account flag |
-| `created_at` | `TIMESTAMP WITH TIME ZONE` | `NOT NULL`, default `now()` | Record creation timestamp |
+| `role` | `VARCHAR(20)` | `NOT NULL` | `'front_desk'` or `'provider'` |
+| `specialty` | `VARCHAR(100)` | `NULLABLE` | Clinical specialty (e.g., `Physical Therapy`, `Dentistry`); `NULL` for front desk |
+| `created_at` | `TIMESTAMP WITH TIME ZONE` | Python default `utcnow` | `datetime.now(timezone.utc)` |
 
 ### 2. `appointments`
 Single unified table representing both unbooked availability slots (`status = 'open'`) and booked patient appointments (`requested`, `confirmed`, `checked_in`, `completed`, `no_show`, `cancelled`).
@@ -27,16 +26,16 @@ Single unified table representing both unbooked availability slots (`status = 'o
 | `provider_id` | `INTEGER` | `FOREIGN KEY → users.id`, `NOT NULL`, indexed | Primary / scheduling clinician |
 | `slot_date` | `DATE` | `NOT NULL`, indexed | Clinic date (`IST`) |
 | `start_time` | `TIME` | `NOT NULL` | Scheduled start time |
-| `duration_minutes` | `INTEGER` | `NOT NULL`, default `30` | Slot length in minutes (`15`, `30`, `45`, `60`, etc.) |
-| `visit_type` | `VARCHAR(80)` | `NOT NULL`, default `'General Consultation'` | Visit category tied to default durations |
-| `room_name` | `VARCHAR(80)` | `NULLABLE` | Assigned exam room or equipment bay (e.g., `Room 1 - General Exam`) |
-| `status` | `VARCHAR(30)` | `NOT NULL`, default `'open'`, indexed | `'open'`, `'requested'`, `'confirmed'`, `'checked_in'`, `'completed'`, `'no_show'`, or `'cancelled'` |
-| `is_archived` | `BOOLEAN` | `NOT NULL`, default `FALSE`, indexed | Soft-archive flag hiding slots from active scheduling without destroying history |
+| `visit_type` | `VARCHAR(60)` | `NULLABLE`, default `'Initial Consultation'` | Visit category tied to default durations |
+| `room_name` | `VARCHAR(60)` | `NULLABLE` | Assigned exam room or equipment bay (from `CLINIC_ROOMS` in `slots.py`) |
+| `duration_mins` | `INTEGER` | `NOT NULL`, default `30` | Slot length in minutes (`15`, `30`, `45`, `60`, etc.) |
+| `is_archived` | `BOOLEAN` | `NOT NULL`, default `FALSE` | Soft-archive flag hiding slots from active scheduling without destroying history |
 | `patient_name` | `VARCHAR(150)` | `NULLABLE`, indexed | Patient full name (`NULL` while `status == 'open'`) |
-| `patient_contact` | `VARCHAR(150)` | `NULLABLE` | Patient phone or email (`NULL` while `status == 'open'`) |
+| `patient_contact` | `VARCHAR(100)` | `NULLABLE` | Patient phone or email (`NULL` while `status == 'open'`) |
+| `status` | `VARCHAR(20)` | `NOT NULL`, default `'open'`, indexed | `'open'`, `'requested'`, `'confirmed'`, `'checked_in'`, `'completed'`, `'no_show'`, or `'cancelled'` |
 | `cancel_reason` | `TEXT` | `NULLABLE` | Mandatory explanation recorded when `status == 'cancelled'` |
-| `alert_dismissed_at` | `TIMESTAMP WITH TIME ZONE` | `NULLABLE` | Timestamp when front desk dismissed the 24h unconfirmed alert (overridden within `< 1h` of start time) |
-| `created_at` | `TIMESTAMP WITH TIME ZONE` | `NOT NULL`, default `now()` | Slot creation timestamp |
+| `alert_dismissed_at` | `TIMESTAMP WITH TIME ZONE` | `NULLABLE` | Timestamp when front desk dismissed the 24h unconfirmed alert (overridden within `<= 1h` of start time) |
+| `created_at` | `TIMESTAMP WITH TIME ZONE` | Python default `utcnow` | Slot creation timestamp |
 
 ### 3. `appointment_supporting_providers`
 Association join table linking secondary care-team clinicians to appointments.
@@ -45,7 +44,6 @@ Association join table linking secondary care-team clinicians to appointments.
 | :--- | :--- | :--- | :--- |
 | `appointment_id` | `INTEGER` | `PRIMARY KEY`, `FOREIGN KEY → appointments.id (ON DELETE CASCADE)` | Target appointment |
 | `provider_id` | `INTEGER` | `PRIMARY KEY`, `FOREIGN KEY → users.id (ON DELETE CASCADE)` | Supporting clinician |
-| `added_at` | `TIMESTAMP WITH TIME ZONE` | `NOT NULL`, default `now()` | Timestamp when added to the care team |
 
 ### 4. `visit_notes`
 Chronological free-text clinical observations authored by care-team providers during or after a visit.
@@ -53,25 +51,25 @@ Chronological free-text clinical observations authored by care-team providers du
 | Column | Type | Constraints / Default | Notes |
 | :--- | :--- | :--- | :--- |
 | `id` | `INTEGER` | `PRIMARY KEY`, indexed | Auto-incrementing note ID |
-| `appointment_id` | `INTEGER` | `FOREIGN KEY → appointments.id (ON DELETE CASCADE)`, `NOT NULL`, indexed | Parent appointment |
+| `appointment_id` | `INTEGER` | `FOREIGN KEY → appointments.id (ON DELETE CASCADE)`, `NOT NULL` | Parent appointment |
 | `author_id` | `INTEGER` | `FOREIGN KEY → users.id`, `NOT NULL` | Provider who wrote the note (only this user may edit it) |
 | `content` | `TEXT` | `NOT NULL` | Clinical note body |
-| `created_at` | `TIMESTAMP WITH TIME ZONE` | `NOT NULL`, default `now()` | Original creation timestamp (used for chronological ordering) |
-| `updated_at` | `TIMESTAMP WITH TIME ZONE` | `NULLABLE`, `onupdate=now()` | Last edit timestamp (`NULL` if never edited) |
+| `created_at` | `TIMESTAMP WITH TIME ZONE` | Python default `utcnow` | Original creation timestamp (used for chronological ordering) |
+| `updated_at` | `TIMESTAMP WITH TIME ZONE` | Python default `utcnow`, `onupdate=utcnow` | Initialized to creation time and updated on edits (`updated_at > created_at` marks edited notes) |
 
 ### 5. `audit_logs`
-Append-only immutable history ledger tracking every state transition, cancellation, provider/room reassignment, care-team change, and visit note addition.
+Append-only immutable history ledger tracking every state transition, cancellation, provider/room reassignment, care-team change, archive/restore action, and visit note addition/edit.
 
 | Column | Type | Constraints / Default | Notes |
 | :--- | :--- | :--- | :--- |
 | `id` | `INTEGER` | `PRIMARY KEY`, indexed | Auto-incrementing audit event ID |
 | `appointment_id` | `INTEGER` | `FOREIGN KEY → appointments.id (ON DELETE CASCADE)`, `NOT NULL`, indexed | Parent appointment |
 | `actor_id` | `INTEGER` | `FOREIGN KEY → users.id`, `NOT NULL` | User who performed the action |
-| `action` | `VARCHAR(60)` | `NOT NULL` | Event type (`status_changed`, `provider_reassigned`, `room_updated`, `supporting_provider_added`, `supporting_provider_removed`, `note_added`) |
-| `old_value` | `VARCHAR(255)` | `NULLABLE` | Prior value (e.g., previous status, provider name, or room) |
-| `new_value` | `VARCHAR(255)` | `NULLABLE` | New value after the change |
-| `details` | `TEXT` | `NULLABLE` | Human-readable summary (including mandatory `cancel_reason` on cancellations) |
-| `created_at` | `TIMESTAMP WITH TIME ZONE` | `NOT NULL`, default `now()` | Immutable event timestamp |
+| `event_type` | `VARCHAR(50)` | `NOT NULL` | Event type (`status_change`, `cancelled`, `provider_reassigned`, `room_assigned`, `care_team_added`, `care_team_removed`, `note_added`, `note_edited`, `slot_archived`, `slot_restored`) |
+| `old_value` | `VARCHAR(100)` | `NULLABLE` | Prior value (e.g., previous status, provider name, or room) |
+| `new_value` | `VARCHAR(100)` | `NULLABLE` | New value after the change |
+| `details` | `TEXT` | `NULLABLE` | Human-readable summary (including mandatory `cancel_reason` on cancellations and prior text on note edits) |
+| `created_at` | `TIMESTAMP WITH TIME ZONE` | Python default `utcnow` | Immutable event timestamp |
 
 ### 6. `waitlist_entries`
 Stores patients waiting for openings on fully booked dates, supporting automatic matching against open slots and 1-click backfill when an appointment is cancelled.
@@ -80,14 +78,14 @@ Stores patients waiting for openings on fully booked dates, supporting automatic
 | :--- | :--- | :--- | :--- |
 | `id` | `INTEGER` | `PRIMARY KEY`, indexed | Auto-incrementing waitlist entry ID |
 | `patient_name` | `VARCHAR(150)` | `NOT NULL` | Waitlisted patient's name |
-| `patient_contact` | `VARCHAR(150)` | `NULLABLE` | Patient phone or email |
+| `patient_contact` | `VARCHAR(100)` | `NULLABLE` | Patient phone or email |
 | `preferred_date` | `DATE` | `NOT NULL`, indexed | Target clinic date requested by the patient |
-| `provider_id` | `INTEGER` | `FOREIGN KEY → users.id`, `NULLABLE` | Optional preferred clinician (`NULL` means any available provider) |
-| `visit_type` | `VARCHAR(80)` | `NOT NULL`, default `'General Consultation'` | Requested visit category |
+| `provider_id` | `INTEGER` | `FOREIGN KEY → users.id`, `NULLABLE`, indexed | Optional preferred clinician (`NULL` means any available provider) |
+| `visit_type` | `VARCHAR(60)` | `NOT NULL`, default `'Initial Consultation'` | Requested visit category |
 | `notes` | `TEXT` | `NULLABLE` | Scheduling preferences or urgency notes |
-| `status` | `VARCHAR(30)` | `NOT NULL`, default `'waiting'`, indexed | `'waiting'`, `'booked'`, or `'removed'` |
-| `fulfilled_appointment_id` | `INTEGER` | `FOREIGN KEY → appointments.id`, `NULLABLE` | Links to the slot/appointment used to fulfill this waitlist entry |
-| `created_at` | `TIMESTAMP WITH TIME ZONE` | `NOT NULL`, default `now()` | Queue arrival timestamp (ordered FIFO) |
+| `status` | `VARCHAR(20)` | `NOT NULL`, default `'waiting'`, indexed | `'waiting'`, `'fulfilled'`, or `'removed'` |
+| `fulfilled_appointment_id` | `INTEGER` | `FOREIGN KEY → appointments.id (ON DELETE SET NULL)`, `NULLABLE` | Links to the slot/appointment used to fulfill this waitlist entry |
+| `created_at` | `TIMESTAMP WITH TIME ZONE` | Python default `utcnow` | Queue arrival timestamp (ordered FIFO) |
 
 ---
 
@@ -110,14 +108,14 @@ Stores patients waiting for openings on fully booked dates, supporting automatic
 ## Which constraints are enforced by the database, and which by application code — and why did you draw the line there?
 
 ### Enforced by PostgreSQL (Database Layer)
-- **Entity & Referential Integrity:** Primary keys, composite primary key `(appointment_id, provider_id)` preventing duplicate care-team assignments, `UNIQUE` index on `users.email`, `NOT NULL` constraints on mandatory columns, and `FOREIGN KEY` constraints (`ON DELETE CASCADE` on child join/note/audit rows).
-- **Query Performance Indexes:** B-tree indexes on `slot_date`, `status`, `is_archived`, `patient_name`, `preferred_date`, and `email` so server-side filtering and dashboard aggregations stay fast.
+- **Entity & Referential Integrity:** Primary keys, composite primary key `(appointment_id, provider_id)` preventing duplicate care-team assignments, `UNIQUE` index on `users.email`, `NOT NULL` constraints on mandatory columns, and `FOREIGN KEY` constraints (`ON DELETE CASCADE` on child join/note/audit rows; `ON DELETE SET NULL` on `waitlist_entries.fulfilled_appointment_id`).
+- **Query Performance Indexes:** B-tree indexes on `provider_id`, `slot_date`, `status`, `patient_name`, `preferred_date`, and `email` so server-side filtering and dashboard aggregations stay fast.
 
 ### Enforced by FastAPI / Python (Application Layer)
-- **Lifecycle State Machine (`ALLOWED_TRANSITIONS`):** Only `requested → confirmed → checked_in → completed`, `confirmed → no_show`, and pre-check-in `→ cancelled` are permitted.
-- **Temporal Clinic Guards (`IST`):** Rejecting `no_show` before `scheduled_dt`, hiding past same-day open slots from booking/waitlist matching, and re-surfacing dismissed 24h unconfirmed alerts inside the final `< 60` minutes.
-- **Dual-Resource Time-Interval Overlap Detection (`has_time_collision` & `has_room_collision`):** Checks `[start_min, end_min)` interval intersections for both the primary provider and assigned room/equipment across single creation, editing, bulk generation, provider/room reassignment, and waitlist backfill.
-- **Role-Based & Author-Only Ownership:** Enforcing `front_desk` vs. `provider` privileges, `note.author_id == user.id` on note edits, mandatory non-empty `cancel_reason`, and immutability of `audit_logs` (by exposing zero `PUT`/`PATCH`/`DELETE` routes).
+- **Lifecycle State Machine (`ALLOWED_TRANSITIONS`):** Rejects direct `open -> requested` transitions via `/status` (requiring the `/appointments/book` flow), permits `requested -> confirmed -> checked_in -> completed`, `confirmed -> no_show`, and pre-check-in `-> cancelled`.
+- **Temporal Clinic Guards (`IST`):** Rejecting `no_show` before `scheduled_dt`, hiding past same-day open slots from booking/waitlist matching, and keeping urgent/overdue unconfirmed alerts visible inside `<= 60` minutes even if a 24h alert was previously dismissed.
+- **Dual-Resource Time-Interval Overlap Detection (`has_time_collision` & `has_room_collision`):** Checks `[start_min, end_min)` interval intersections for both the primary provider and assigned room/equipment across single creation, editing, restore, bulk generation, provider/room reassignment, and waitlist backfill.
+- **Role-Based & Author-Only Ownership:** Enforcing `front_desk` vs. `provider` privileges, `note.author_id == user.id` on note edits, mandatory non-empty `cancel_reason`, and immutability of `audit_logs` (logging note edits rather than overwriting history silently, with zero `PUT`/`PATCH`/`DELETE` routes).
 
 ### Why the Line Was Drawn There
 1. **Context-Dependent Rules Require Runtime State:** Whether a status move is legal depends on the current `IST` clock (`now_clinic > scheduled_dt`), whether a slot is still `open`, and who is making the request (`actor.role` and `actor.id`). Expressing stateful transitions and descriptive user error messages in Python keeps business rules centralized, readable, and easy to audit.
@@ -134,7 +132,7 @@ Stores patients waiting for openings on fully booked dates, supporting automatic
    - Instead of separate `visit_types` and `rooms` lookup tables, canonical lists (`VISIT_TYPE_DEFAULTS` and `CLINIC_ROOMS`) live in `app/routers/slots.py` and persist as string labels on `appointments` and `waitlist_entries`.
    - **Trade-off:** Eliminates extra `JOIN`s on every schedule, day-sheet, and CSV render while keeping historical visit/room labels intact even if clinic room lists change later.
 3. **Human-Readable Snapshots in `audit_logs` (`old_value`, `new_value`, `details`):**
-   - Audit rows store formatted text snapshots (such as provider names, room names, and cancellation reasons) alongside `actor_id`, rather than normalizing event payloads into polymorphic detail tables.
+   - Audit rows store formatted text snapshots (such as provider names, room names, cancellation reasons, and previous note text) alongside `actor_id`, rather than normalizing event payloads into polymorphic detail tables.
    - **Trade-off:** Guarantees the immutable timeline renders chronologically in one query without complex joins and preserves exact historical context.
 
 ---

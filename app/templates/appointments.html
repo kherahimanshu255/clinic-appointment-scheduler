@@ -357,14 +357,14 @@
     {% if total_pages > 1 %}
     <div class="px-4 py-3 border-t border-slate-200 flex items-center justify-between text-xs">
         {% if page > 1 %}
-        <a href="/appointments?q={{ q }}&provider_id={{ provider_id }}&status={{ status }}&date_from={{ date_from }}&date_to={{ date_to }}&include_past={{ include_past }}&sort_by={{ sort_by }}&sort_dir={{ sort_dir }}&page={{ page - 1 }}"
+        <a href="/appointments?{{ urlencode({'q': q, 'provider_id': provider_id, 'status': status, 'date_from': date_from, 'date_to': date_to, 'include_past': include_past, 'sort_by': sort_by, 'sort_dir': sort_dir, 'page': page - 1}) }}"
            class="px-3 py-1.5 border border-slate-300 rounded hover:bg-slate-50">← Previous</a>
         {% else %}
         <span></span>
         {% endif %}
 
         {% if page < total_pages %}
-        <a href="/appointments?q={{ q }}&provider_id={{ provider_id }}&status={{ status }}&date_from={{ date_from }}&date_to={{ date_to }}&include_past={{ include_past }}&sort_by={{ sort_by }}&sort_dir={{ sort_dir }}&page={{ page + 1 }}"
+        <a href="/appointments?{{ urlencode({'q': q, 'provider_id': provider_id, 'status': status, 'date_from': date_from, 'date_to': date_to, 'include_past': include_past, 'sort_by': sort_by, 'sort_dir': sort_dir, 'page': page + 1}) }}"
            class="px-3 py-1.5 border border-slate-300 rounded hover:bg-slate-50">Next →</a>
         {% endif %}
     </div>

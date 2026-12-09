@@ -52,9 +52,10 @@ def dashboard_view(
         )
     )
     today_records = _scope_query(today_q, user).all()
-    booked_today = [a for a in today_records if a.status != "open"]
+    all_non_open_today = [a for a in today_records if a.status != "open"]
+    booked_today = [a for a in all_non_open_today if a.status != "cancelled"]
 
-    # Goal 8 Headline KPI 1 & 2: Appointments Today & Patients Checked In Right Now
+    # Goal 8 Headline KPI 1 & 2: Appointments Today (excl. cancelled) & Patients Checked In Right Now
     appointments_today_count = len(booked_today)
     checked_in_now_count = sum(1 for a in booked_today if a.status == "checked_in")
 
@@ -81,15 +82,17 @@ def dashboard_view(
     )
     confirmed_upcoming_count = _scope_query(confirmed_upcoming_q, user).count()
 
-    # Breakdown by status (today's booked appointments)
+    # Breakdown by status (today's non-open appointments, including cancelled)
     status_order = ["requested", "confirmed", "checked_in", "completed", "no_show", "cancelled"]
     status_counts = {st: 0 for st in status_order}
-    for a in booked_today:
+    for a in all_non_open_today:
         if a.status in status_counts:
             status_counts[a.status] += 1
 
-    # Breakdown by primary provider (today's booked appointments)
-    provider_stats = defaultdict(lambda: {"name": "", "total": 0, "completed": 0, "unconfirmed": 0, "no_show": 0})
+    # Breakdown by primary provider (today's active non-cancelled appointments)
+    provider_stats = defaultdict(
+        lambda: {"name": "", "total": 0, "completed": 0, "unconfirmed": 0, "no_show": 0}
+    )
     for a in booked_today:
         p_id = a.provider_id
         provider_stats[p_id]["name"] = a.provider.name if a.provider else f"Provider #{p_id}"
@@ -103,7 +106,7 @@ def dashboard_view(
 
     provider_breakdown = sorted(provider_stats.values(), key=lambda x: x["total"], reverse=True)
 
-    # 2. Goal 10: Unconfirmed ('requested') appointments within 24h (dismissible) & 1h (reappears regardless)
+    # 2. Goal 10: Unconfirmed ('requested') appointments within 24h (dismissible) & <=1h / overdue (stays visible)
     horizon_24h = now_clinic + timedelta(hours=24)
     candidate_q = (
         db.query(Appointment)
@@ -111,11 +114,14 @@ def dashboard_view(
         .filter(
             Appointment.status == "requested",
             Appointment.is_archived == False,
-            Appointment.slot_date >= today_clinic,
             Appointment.slot_date <= horizon_24h.date(),
         )
     )
-    candidates = _scope_query(candidate_q, user).order_by(Appointment.slot_date.asc(), Appointment.start_time.asc()).all()
+    candidates = (
+        _scope_query(candidate_q, user)
+        .order_by(Appointment.slot_date.asc(), Appointment.start_time.asc())
+        .all()
+    )
 
     urgent_1h = []
     upcoming_24h = []
@@ -125,9 +131,16 @@ def dashboard_view(
         delta = appt_dt - now_clinic
         mins_away = int(delta.total_seconds() // 60)
 
-        if 0 <= mins_away <= 60:
-            # Always reappears within 1 hour regardless of prior dismissal
-            urgent_1h.append({"appt": appt, "mins_away": mins_away, "reappeared": appt.alert_dismissed_at is not None})
+        if mins_away <= 60:
+            # Remains visible if overdue or within 1 hour, and reappears even if previously dismissed
+            urgent_1h.append(
+                {
+                    "appt": appt,
+                    "mins_away": mins_away,
+                    "overdue": mins_away < 0,
+                    "reappeared": appt.alert_dismissed_at is not None,
+                }
+            )
         elif 60 < mins_away <= 24 * 60:
             # Hidden if front-desk already dismissed the 24h alert
             if appt.alert_dismissed_at is None:

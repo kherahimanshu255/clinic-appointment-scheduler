@@ -7,16 +7,20 @@ from urllib.parse import quote
 from fastapi import APIRouter, Request, Form, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import User, Appointment
+from app.models import User, Appointment, AuditLog
 from app.auth import get_current_user, require_front_desk
 
 router = APIRouter(prefix="/slots")
 templates = Jinja2Templates(directory="app/templates")
 
 CLINIC_TZ = timezone(timedelta(hours=5, minutes=30))
+MAX_BULK_DAYS = 366
+MIN_DURATION_MINS = 1
+MAX_DURATION_MINS = 480
 
 VISIT_TYPE_DEFAULTS = {
     "Follow-Up Visit": 15,
@@ -47,6 +51,25 @@ def is_in_past(slot_date: date, start_t: time) -> bool:
     if slot_date == today_clinic and start_t <= now_clinic.time():
         return True
     return False
+
+
+def validate_slot_inputs(
+    date_str: str,
+    time_str: str,
+    duration_mins: int,
+) -> tuple[date, time]:
+    """Parses ISO date/time safely and validates duration bounds."""
+    if not isinstance(duration_mins, int) or duration_mins < MIN_DURATION_MINS or duration_mins > MAX_DURATION_MINS:
+        raise ValueError(f"Duration must be between {MIN_DURATION_MINS} and {MAX_DURATION_MINS} minutes.")
+    parsed_date = date.fromisoformat(date_str)
+    parsed_time = time.fromisoformat(time_str)
+    return parsed_date, parsed_time
+
+
+def _sanitize_csv_cell(value: object) -> object:
+    if isinstance(value, str) and value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
 
 
 def has_time_collision(
@@ -127,7 +150,6 @@ def slots_page(
     providers = db.query(User).filter(User.role == "provider").order_by(User.name).all()
     today_clinic = datetime.now(CLINIC_TZ).date()
 
-    # Validate optional prefill parameters coming from the Waitlist "+ Open Slot" link
     default_create_date = today_clinic.isoformat()
     if prefill_date:
         try:
@@ -137,7 +159,9 @@ def slots_page(
         except ValueError:
             pass
 
-    default_create_provider = int(prefill_provider) if (prefill_provider and prefill_provider.isdigit()) else None
+    default_create_provider = (
+        int(prefill_provider) if (prefill_provider and prefill_provider.isdigit()) else None
+    )
 
     query = db.query(Appointment)
     if user.role == "provider":
@@ -199,13 +223,14 @@ def create_single_slot(
 
     clean_type = visit_type.strip() or "Initial Consultation"
     clean_room = room_name.strip() or None
-    effective_duration = duration_mins if duration_mins is not None else VISIT_TYPE_DEFAULTS.get(clean_type, 30)
+    effective_duration = (
+        duration_mins if duration_mins is not None else VISIT_TYPE_DEFAULTS.get(clean_type, 30)
+    )
 
-    if effective_duration <= 0 or effective_duration > 480:
-        return RedirectResponse(url="/slots?err=" + quote("Duration must be between 1 and 480 minutes."), status_code=303)
-
-    parsed_date = date.fromisoformat(slot_date)
-    parsed_time = time.fromisoformat(start_time)
+    try:
+        parsed_date, parsed_time = validate_slot_inputs(slot_date, start_time, effective_duration)
+    except ValueError as exc:
+        return RedirectResponse(url="/slots?err=" + quote(str(exc) or "Invalid slot input."), status_code=303)
 
     if is_in_past(parsed_date, parsed_time):
         return RedirectResponse(
@@ -215,13 +240,19 @@ def create_single_slot(
 
     provider_conflict = has_time_collision(db, provider_id, parsed_date, parsed_time, effective_duration)
     if provider_conflict:
-        err_text = f"Provider Collision: {target_provider.name} already has a slot at {provider_conflict.start_time.strftime('%H:%M')} ({provider_conflict.duration_mins}m) on {parsed_date}."
+        err_text = (
+            f"Provider Collision: {target_provider.name} already has a slot at "
+            f"{provider_conflict.start_time.strftime('%H:%M')} ({provider_conflict.duration_mins}m) on {parsed_date}."
+        )
         return RedirectResponse(url="/slots?err=" + quote(err_text), status_code=303)
 
     room_conflict = has_room_collision(db, clean_room, parsed_date, parsed_time, effective_duration)
     if room_conflict:
         holder = room_conflict.provider.name if room_conflict.provider else "another provider"
-        err_text = f"Room Collision: {clean_room} is already booked by {holder} at {room_conflict.start_time.strftime('%H:%M')} ({room_conflict.duration_mins}m) on {parsed_date}."
+        err_text = (
+            f"Room Collision: {clean_room} is already booked by {holder} at "
+            f"{room_conflict.start_time.strftime('%H:%M')} ({room_conflict.duration_mins}m) on {parsed_date}."
+        )
         return RedirectResponse(url="/slots?err=" + quote(err_text), status_code=303)
 
     new_slot = Appointment(
@@ -258,14 +289,23 @@ def edit_slot(
     if user.role == "provider" and slot.provider_id != user.id:
         raise HTTPException(status_code=403, detail="Cannot edit another provider's slot.")
 
+    if slot.is_archived:
+        return RedirectResponse(
+            url="/slots?err=" + quote("Archived slots cannot be edited. Restore the slot first."),
+            status_code=303,
+        )
+
     if slot.status != "open":
         return RedirectResponse(
             url="/slots?err=" + quote("Only unbooked (open) slots can be edited."),
             status_code=303,
         )
 
-    parsed_date = date.fromisoformat(slot_date)
-    parsed_time = time.fromisoformat(start_time)
+    try:
+        parsed_date, parsed_time = validate_slot_inputs(slot_date, start_time, duration_mins)
+    except ValueError as exc:
+        return RedirectResponse(url="/slots?err=" + quote(str(exc) or "Invalid slot input."), status_code=303)
+
     clean_room = room_name.strip() or None
 
     if is_in_past(parsed_date, parsed_time):
@@ -274,14 +314,18 @@ def edit_slot(
             status_code=303,
         )
 
-    provider_conflict = has_time_collision(db, slot.provider_id, parsed_date, parsed_time, duration_mins, exclude_id=slot.id)
+    provider_conflict = has_time_collision(
+        db, slot.provider_id, parsed_date, parsed_time, duration_mins, exclude_id=slot.id
+    )
     if provider_conflict:
         return RedirectResponse(
             url="/slots?err=" + quote(f"Cannot update: collides with provider slot at {provider_conflict.start_time.strftime('%H:%M')}."),
             status_code=303,
         )
 
-    room_conflict = has_room_collision(db, clean_room, parsed_date, parsed_time, duration_mins, exclude_id=slot.id)
+    room_conflict = has_room_collision(
+        db, clean_room, parsed_date, parsed_time, duration_mins, exclude_id=slot.id
+    )
     if room_conflict:
         holder = room_conflict.provider.name if room_conflict.provider else "another provider"
         return RedirectResponse(
@@ -312,9 +356,44 @@ def toggle_archive_slot(
     if user.role == "provider" and slot.provider_id != user.id:
         raise HTTPException(status_code=403, detail="Cannot archive/restore another provider's slot.")
 
+    if slot.is_archived:
+        provider_conflict = has_time_collision(
+            db, slot.provider_id, slot.slot_date, slot.start_time, slot.duration_mins, exclude_id=slot.id
+        )
+        if provider_conflict:
+            err = (
+                f"Cannot restore: collides with active provider appointment at "
+                f"{provider_conflict.start_time.strftime('%H:%M')} on {slot.slot_date}."
+            )
+            return RedirectResponse(url="/slots?err=" + quote(err), status_code=303)
+
+        room_conflict = has_room_collision(
+            db, slot.room_name, slot.slot_date, slot.start_time, slot.duration_mins, exclude_id=slot.id
+        )
+        if room_conflict:
+            holder = room_conflict.provider.name if room_conflict.provider else "another provider"
+            err = (
+                f"Cannot restore: {slot.room_name} is occupied by {holder} at "
+                f"{room_conflict.start_time.strftime('%H:%M')} on {slot.slot_date}."
+            )
+            return RedirectResponse(url="/slots?err=" + quote(err), status_code=303)
+
     slot.is_archived = not slot.is_archived
-    db.commit()
     action = "archived" if slot.is_archived else "restored"
+
+    if slot.status != "open" or slot.patient_name or slot.audit_logs:
+        db.add(
+            AuditLog(
+                appointment_id=slot.id,
+                actor_id=user.id,
+                event_type=f"slot_{action}",
+                old_value="active" if slot.is_archived else "archived",
+                new_value="archived" if slot.is_archived else "active",
+                details=f"Record {action} by {user.name}",
+            )
+        )
+
+    db.commit()
     return RedirectResponse(url="/slots?msg=" + quote(f"Slot {action}."), status_code=303)
 
 
@@ -339,18 +418,38 @@ def bulk_generate_slots(
 
     clean_type = visit_type.strip() or "Initial Consultation"
     clean_room = room_name.strip() or None
-    effective_duration = duration_mins if duration_mins is not None else VISIT_TYPE_DEFAULTS.get(clean_type, 30)
-
-    d_start = date.fromisoformat(start_date)
-    d_end = date.fromisoformat(end_date)
-    t_start = time.fromisoformat(window_start)
-    t_end = time.fromisoformat(window_end)
+    effective_duration = (
+        duration_mins if duration_mins is not None else VISIT_TYPE_DEFAULTS.get(clean_type, 30)
+    )
 
     created_items = []
     skipped_items = []
+    input_valid = True
+    err_msg = None
 
-    if not target_provider or d_end < d_start or time_to_minutes(t_end) <= time_to_minutes(t_start) or not weekdays:
+    try:
+        d_start, t_start = validate_slot_inputs(start_date, window_start, effective_duration)
+        d_end, t_end = validate_slot_inputs(end_date, window_end, effective_duration)
+    except ValueError as exc:
+        input_valid = False
+        err_msg = str(exc) or "Invalid date, time, or duration."
+        d_start = d_end = today_clinic
+        t_start = t_end = time(9, 0)
+
+    if input_valid and (d_end - d_start).days > MAX_BULK_DAYS:
+        input_valid = False
+        err_msg = f"Date range cannot exceed {MAX_BULK_DAYS} days."
+
+    if input_valid and (
+        not target_provider
+        or d_end < d_start
+        or time_to_minutes(t_end) <= time_to_minutes(t_start)
+        or not weekdays
+    ):
+        input_valid = False
         err_msg = "Invalid bulk parameters: check provider, date range, weekdays, and time window."
+
+    if not input_valid:
         slots = (
             db.query(Appointment)
             .filter(Appointment.is_archived == False, Appointment.slot_date >= today_clinic)
@@ -387,20 +486,29 @@ def bulk_generate_slots(
             while cursor_mins + effective_duration <= end_mins:
                 slot_t = time(hour=cursor_mins // 60, minute=cursor_mins % 60)
                 room_tag = f" · {clean_room}" if clean_room else ""
-                label = f"{current_day.isoformat()} at {slot_t.strftime('%H:%M')} · {clean_type}{room_tag} ({effective_duration}m)"
+                label = (
+                    f"{current_day.isoformat()} at {slot_t.strftime('%H:%M')} · "
+                    f"{clean_type}{room_tag} ({effective_duration}m)"
+                )
                 if is_in_past(current_day, slot_t):
                     skipped_items.append(f"{label} — slot time has already passed")
                 else:
-                    provider_conflict = has_time_collision(db, provider_id, current_day, slot_t, effective_duration)
-                    room_conflict = has_room_collision(db, clean_room, current_day, slot_t, effective_duration)
+                    provider_conflict = has_time_collision(
+                        db, provider_id, current_day, slot_t, effective_duration
+                    )
+                    room_conflict = has_room_collision(
+                        db, clean_room, current_day, slot_t, effective_duration
+                    )
                     if provider_conflict:
                         skipped_items.append(
-                            f"{label} — provider collided with {provider_conflict.status} slot at {provider_conflict.start_time.strftime('%H:%M')}"
+                            f"{label} — provider collided with {provider_conflict.status} slot at "
+                            f"{provider_conflict.start_time.strftime('%H:%M')}"
                         )
                     elif room_conflict:
                         holder = room_conflict.provider.name if room_conflict.provider else "another provider"
                         skipped_items.append(
-                            f"{label} — room {clean_room} in use by {holder} at {room_conflict.start_time.strftime('%H:%M')}"
+                            f"{label} — room {clean_room} in use by {holder} at "
+                            f"{room_conflict.start_time.strftime('%H:%M')}"
                         )
                     else:
                         new_slot = Appointment(
@@ -470,39 +578,51 @@ def export_day_schedule_csv(
         Appointment.is_archived == False,
     )
     if user.role == "provider":
-        query = query.filter(Appointment.provider_id == user.id)
+        query = query.filter(
+            or_(
+                Appointment.provider_id == user.id,
+                Appointment.supporting_providers.any(User.id == user.id),
+            )
+        )
 
     rows = query.order_by(Appointment.start_time.asc(), Appointment.provider_id.asc()).all()
 
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow([
-        "Slot ID",
-        "Date",
-        "Start Time",
-        "Visit Type",
-        "Room / Equipment",
-        "Duration (mins)",
-        "Provider",
-        "Status",
-        "Patient Name",
-        "Patient Contact",
-        "Cancel Reason",
-    ])
+    writer.writerow(
+        [
+            "Slot ID",
+            "Date",
+            "Start Time",
+            "Visit Type",
+            "Room / Equipment",
+            "Duration (mins)",
+            "Provider",
+            "Status",
+            "Patient Name",
+            "Patient Contact",
+            "Cancel Reason",
+        ]
+    )
     for r in rows:
-        writer.writerow([
-            r.id,
-            r.slot_date.isoformat(),
-            r.start_time.strftime("%H:%M"),
-            r.visit_type or "Initial Consultation",
-            r.room_name or "Unassigned",
-            r.duration_mins,
-            r.provider.name if r.provider else "",
-            r.status,
-            r.patient_name or "",
-            r.patient_contact or "",
-            r.cancel_reason or "",
-        ])
+        writer.writerow(
+            [
+                _sanitize_csv_cell(v)
+                for v in [
+                    r.id,
+                    r.slot_date.isoformat(),
+                    r.start_time.strftime("%H:%M"),
+                    r.visit_type or "Initial Consultation",
+                    r.room_name or "Unassigned",
+                    r.duration_mins,
+                    r.provider.name if r.provider else "",
+                    r.status,
+                    r.patient_name or "",
+                    r.patient_contact or "",
+                    r.cancel_reason or "",
+                ]
+            ]
+        )
 
     output.seek(0)
     filename = f"schedule_{parsed_date.isoformat()}.csv"
@@ -534,7 +654,12 @@ def printable_day_sheet(
         Appointment.is_archived == False,
     )
     if user.role == "provider":
-        query = query.filter(Appointment.provider_id == user.id)
+        query = query.filter(
+            or_(
+                Appointment.provider_id == user.id,
+                Appointment.supporting_providers.any(User.id == user.id),
+            )
+        )
     elif provider_id.isdigit():
         query = query.filter(Appointment.provider_id == int(provider_id))
 

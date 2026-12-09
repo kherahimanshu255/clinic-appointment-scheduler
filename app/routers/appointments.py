@@ -1,6 +1,6 @@
 import math
 from datetime import date, datetime, timezone, timedelta
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Request, Form, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -24,7 +24,6 @@ templates = Jinja2Templates(directory="app/templates")
 CLINIC_TZ = timezone(timedelta(hours=5, minutes=30))
 
 ALLOWED_TRANSITIONS = {
-    "open": ["requested"],
     "requested": ["confirmed", "cancelled"],
     "confirmed": ["checked_in", "cancelled", "no_show"],
     "checked_in": ["completed"],
@@ -125,8 +124,9 @@ def list_appointments(
         except ValueError:
             pass
 
-    # Default to Today & Upcoming when browsing unfiltered; automatically search all history when searching/filtering
-    has_active_filter = bool(q.strip() or provider_id.isdigit() or status.strip() or date_from or date_to)
+    has_active_filter = bool(
+        q.strip() or provider_id.isdigit() or status.strip() or date_from or date_to
+    )
     showing_upcoming_only = not include_past and not has_active_filter
     if showing_upcoming_only:
         query = query.filter(Appointment.slot_date >= today_clinic)
@@ -136,14 +136,28 @@ def list_appointments(
     page = min(page, total_pages)
 
     if sort_by == "status":
-        order_cols = [Appointment.status.desc() if sort_dir == "desc" else Appointment.status.asc()]
+        order_cols = [
+            Appointment.status.desc() if sort_dir == "desc" else Appointment.status.asc(),
+            Appointment.id.asc(),
+        ]
     elif sort_by == "provider":
-        order_cols = [User.name.desc() if sort_dir == "desc" else User.name.asc()]
+        order_cols = [
+            User.name.desc() if sort_dir == "desc" else User.name.asc(),
+            Appointment.id.asc(),
+        ]
     else:
         if sort_dir == "desc":
-            order_cols = [Appointment.slot_date.desc(), Appointment.start_time.desc()]
+            order_cols = [
+                Appointment.slot_date.desc(),
+                Appointment.start_time.desc(),
+                Appointment.id.desc(),
+            ]
         else:
-            order_cols = [Appointment.slot_date.asc(), Appointment.start_time.asc()]
+            order_cols = [
+                Appointment.slot_date.asc(),
+                Appointment.start_time.asc(),
+                Appointment.id.asc(),
+            ]
 
     appointments = (
         query.order_by(*order_cols)
@@ -171,7 +185,6 @@ def list_appointments(
         .all()
     )
 
-    # Stretch Goal 6: Active waitlist entries + both open slots AND freed cancelled windows
     waitlist_q = (
         db.query(WaitlistEntry)
         .options(joinedload(WaitlistEntry.provider))
@@ -215,19 +228,35 @@ def list_appointments(
                 if c_appt.slot_date == today_clinic and c_appt.start_time <= current_time_clinic:
                     continue
                 if (
-                    has_time_collision(db, c_appt.provider_id, c_appt.slot_date, c_appt.start_time, c_appt.duration_mins) is None
-                    and has_room_collision(db, c_appt.room_name, c_appt.slot_date, c_appt.start_time, c_appt.duration_mins) is None
+                    has_time_collision(
+                        db,
+                        c_appt.provider_id,
+                        c_appt.slot_date,
+                        c_appt.start_time,
+                        c_appt.duration_mins,
+                    )
+                    is None
+                    and has_room_collision(
+                        db,
+                        c_appt.room_name,
+                        c_appt.slot_date,
+                        c_appt.start_time,
+                        c_appt.duration_mins,
+                    )
+                    is None
                 ):
                     freed_cancelled.append(c_appt)
 
         if not matching_slots and not freed_cancelled:
             unmatched_waitlist_count += 1
 
-        waitlist_rows.append({
-            "entry": entry,
-            "matching_slots": matching_slots,
-            "freed_cancelled": freed_cancelled,
-        })
+        waitlist_rows.append(
+            {
+                "entry": entry,
+                "matching_slots": matching_slots,
+                "freed_cancelled": freed_cancelled,
+            }
+        )
 
     return templates.TemplateResponse(
         request,
@@ -253,6 +282,7 @@ def list_appointments(
             "page": page,
             "total_pages": total_pages,
             "total_matches": total_matches,
+            "urlencode": urlencode,
             "msg": msg,
             "err": err,
         },
@@ -269,16 +299,22 @@ def book_open_slot(
 ):
     slot = db.query(Appointment).filter(Appointment.id == slot_id).first()
     if not slot or slot.is_archived:
-        return RedirectResponse(url="/appointments?err=" + quote("Slot not found or is archived."), status_code=303)
+        return RedirectResponse(
+            url="/appointments?err=" + quote("Slot not found or is archived."), status_code=303
+        )
 
     if user.role == "provider" and slot.provider_id != user.id:
         raise HTTPException(status_code=403, detail="Providers can only book their own slots.")
 
     if slot.status != "open":
-        return RedirectResponse(url="/appointments?err=" + quote("This slot is already booked."), status_code=303)
+        return RedirectResponse(
+            url="/appointments?err=" + quote("This slot is already booked."), status_code=303
+        )
 
     if not patient_name.strip():
-        return RedirectResponse(url="/appointments?err=" + quote("Patient name is required."), status_code=303)
+        return RedirectResponse(
+            url="/appointments?err=" + quote("Patient name is required."), status_code=303
+        )
 
     slot.patient_name = patient_name.strip()
     slot.patient_contact = patient_contact.strip() or None
@@ -313,16 +349,24 @@ def add_waitlist_entry(
     db: Session = Depends(get_db),
 ):
     if not patient_name.strip():
-        return RedirectResponse(url="/appointments?err=" + quote("Patient name is required for waitlist."), status_code=303)
+        return RedirectResponse(
+            url="/appointments?err=" + quote("Patient name is required for waitlist."),
+            status_code=303,
+        )
 
     try:
         parsed_date = date.fromisoformat(preferred_date)
     except ValueError:
-        return RedirectResponse(url="/appointments?err=" + quote("Invalid preferred date."), status_code=303)
+        return RedirectResponse(
+            url="/appointments?err=" + quote("Invalid preferred date."), status_code=303
+        )
 
     today_clinic = datetime.now(CLINIC_TZ).date()
     if parsed_date < today_clinic:
-        return RedirectResponse(url="/appointments?err=" + quote("Cannot add waitlist entry for a past date."), status_code=303)
+        return RedirectResponse(
+            url="/appointments?err=" + quote("Cannot add waitlist entry for a past date."),
+            status_code=303,
+        )
 
     target_provider_id = None
     if user.role == "provider":
@@ -343,7 +387,8 @@ def add_waitlist_entry(
     db.commit()
 
     return RedirectResponse(
-        url="/appointments?msg=" + quote(f"Added {entry.patient_name} to the waitlist for {parsed_date}."),
+        url="/appointments?msg="
+        + quote(f"Added {entry.patient_name} to the waitlist for {parsed_date}."),
         status_code=303,
     )
 
@@ -357,19 +402,63 @@ def assign_waitlist_to_slot(
 ):
     entry = db.query(WaitlistEntry).filter(WaitlistEntry.id == entry_id).first()
     if not entry or entry.status != "waiting":
-        return RedirectResponse(url="/appointments?err=" + quote("Waitlist entry not found or already resolved."), status_code=303)
+        return RedirectResponse(
+            url="/appointments?err=" + quote("Waitlist entry not found or already resolved."),
+            status_code=303,
+        )
 
     slot = db.query(Appointment).filter(Appointment.id == slot_id).first()
     if not slot or slot.is_archived or slot.status != "open":
-        return RedirectResponse(url="/appointments?err=" + quote("Selected slot is no longer open."), status_code=303)
+        return RedirectResponse(
+            url="/appointments?err=" + quote("Selected slot is no longer open."), status_code=303
+        )
 
     if user.role == "provider" and slot.provider_id != user.id:
-        raise HTTPException(status_code=403, detail="Providers can only assign waitlist patients to their own slots.")
+        raise HTTPException(
+            status_code=403, detail="Providers can only assign waitlist patients to their own slots."
+        )
+
+    now_clinic = datetime.now(CLINIC_TZ)
+    slot_dt = datetime.combine(slot.slot_date, slot.start_time, tzinfo=CLINIC_TZ)
+    if slot_dt <= now_clinic:
+        return RedirectResponse(
+            url="/appointments?err=" + quote("Cannot assign a waitlist entry to a past slot."),
+            status_code=303,
+        )
+
+    if slot.slot_date != entry.preferred_date:
+        return RedirectResponse(
+            url="/appointments?err=" + quote("Slot date does not match waitlist preferred date."),
+            status_code=303,
+        )
+
+    if entry.provider_id is not None and slot.provider_id != entry.provider_id:
+        return RedirectResponse(
+            url="/appointments?err=" + quote("Slot provider does not match waitlist preference."),
+            status_code=303,
+        )
+
+    new_visit_type = entry.visit_type or slot.visit_type
+    new_duration = VISIT_TYPE_DEFAULTS.get(new_visit_type, slot.duration_mins)
+    if has_time_collision(
+        db, slot.provider_id, slot.slot_date, slot.start_time, new_duration, exclude_id=slot.id
+    ):
+        return RedirectResponse(
+            url="/appointments?err=" + quote("Visit duration collides with an adjacent provider slot."),
+            status_code=303,
+        )
+    if has_room_collision(
+        db, slot.room_name, slot.slot_date, slot.start_time, new_duration, exclude_id=slot.id
+    ):
+        return RedirectResponse(
+            url="/appointments?err=" + quote("Visit duration collides with an adjacent room booking."),
+            status_code=303,
+        )
 
     slot.patient_name = entry.patient_name
     slot.patient_contact = entry.patient_contact
-    if entry.visit_type:
-        slot.visit_type = entry.visit_type
+    slot.visit_type = new_visit_type
+    slot.duration_mins = new_duration
     slot.status = "requested"
 
     entry.status = "fulfilled"
@@ -387,7 +476,8 @@ def assign_waitlist_to_slot(
     db.commit()
 
     return RedirectResponse(
-        url=f"/appointments/{slot.id}?msg=" + quote(f"Booked waitlisted patient {entry.patient_name} into slot #{slot.id}."),
+        url=f"/appointments/{slot.id}?msg="
+        + quote(f"Booked waitlisted patient {entry.patient_name} into slot #{slot.id}."),
         status_code=303,
     )
 
@@ -401,14 +491,45 @@ def fill_cancelled_slot_from_waitlist(
 ):
     entry = db.query(WaitlistEntry).filter(WaitlistEntry.id == entry_id).first()
     if not entry or entry.status != "waiting":
-        return RedirectResponse(url="/appointments?err=" + quote("Waitlist entry not found or already resolved."), status_code=303)
+        return RedirectResponse(
+            url="/appointments?err=" + quote("Waitlist entry not found or already resolved."),
+            status_code=303,
+        )
 
     cancelled_appt = db.query(Appointment).filter(Appointment.id == cancelled_appt_id).first()
     if not cancelled_appt or cancelled_appt.status != "cancelled":
-        return RedirectResponse(url="/appointments?err=" + quote("Cancelled appointment reference not found."), status_code=303)
+        return RedirectResponse(
+            url="/appointments?err=" + quote("Cancelled appointment reference not found."),
+            status_code=303,
+        )
 
     if user.role == "provider" and cancelled_appt.provider_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied.")
+
+    now_clinic = datetime.now(CLINIC_TZ)
+    cancelled_dt = datetime.combine(
+        cancelled_appt.slot_date, cancelled_appt.start_time, tzinfo=CLINIC_TZ
+    )
+    if cancelled_dt <= now_clinic:
+        return RedirectResponse(
+            url=f"/appointments/{cancelled_appt.id}?err="
+            + quote("Cannot backfill a past appointment window."),
+            status_code=303,
+        )
+
+    if cancelled_appt.slot_date != entry.preferred_date:
+        return RedirectResponse(
+            url=f"/appointments/{cancelled_appt.id}?err="
+            + quote("Cancelled appointment date does not match waitlist preferred date."),
+            status_code=303,
+        )
+
+    if entry.provider_id is not None and cancelled_appt.provider_id != entry.provider_id:
+        return RedirectResponse(
+            url=f"/appointments/{cancelled_appt.id}?err="
+            + quote("Cancelled appointment provider does not match waitlist preference."),
+            status_code=303,
+        )
 
     provider_conflict = has_time_collision(
         db,
@@ -419,7 +540,8 @@ def fill_cancelled_slot_from_waitlist(
     )
     if provider_conflict:
         return RedirectResponse(
-            url=f"/appointments/{cancelled_appt.id}?err=" + quote("Cannot fill: that time window was already rebooked."),
+            url=f"/appointments/{cancelled_appt.id}?err="
+            + quote("Cannot fill: that time window was already rebooked."),
             status_code=303,
         )
 
@@ -432,7 +554,8 @@ def fill_cancelled_slot_from_waitlist(
     )
     if room_conflict:
         return RedirectResponse(
-            url=f"/appointments/{cancelled_appt.id}?err=" + quote(f"Cannot fill: {cancelled_appt.room_name} is now occupied."),
+            url=f"/appointments/{cancelled_appt.id}?err="
+            + quote(f"Cannot fill: {cancelled_appt.room_name} is now occupied."),
             status_code=303,
         )
 
@@ -466,7 +589,8 @@ def fill_cancelled_slot_from_waitlist(
     db.commit()
 
     return RedirectResponse(
-        url=f"/appointments/{replacement.id}?msg=" + quote(f"Waitlisted patient {entry.patient_name} scheduled into freed slot!"),
+        url=f"/appointments/{replacement.id}?msg="
+        + quote(f"Waitlisted patient {entry.patient_name} scheduled into freed slot!"),
         status_code=303,
     )
 
@@ -486,7 +610,10 @@ def remove_waitlist_entry(
 
     entry.status = "removed"
     db.commit()
-    return RedirectResponse(url="/appointments?msg=" + quote(f"Removed {entry.patient_name} from waitlist."), status_code=303)
+    return RedirectResponse(
+        url="/appointments?msg=" + quote(f"Removed {entry.patient_name} from waitlist."),
+        status_code=303,
+    )
 
 
 @router.get("/{appointment_id}", response_class=HTMLResponse)
@@ -524,8 +651,14 @@ def appointment_detail(
     matching_waitlist = []
     if appt.status == "cancelled":
         slot_still_free = (
-            has_time_collision(db, appt.provider_id, appt.slot_date, appt.start_time, appt.duration_mins) is None
-            and has_room_collision(db, appt.room_name, appt.slot_date, appt.start_time, appt.duration_mins) is None
+            has_time_collision(
+                db, appt.provider_id, appt.slot_date, appt.start_time, appt.duration_mins
+            )
+            is None
+            and has_room_collision(
+                db, appt.room_name, appt.slot_date, appt.start_time, appt.duration_mins
+            )
+            is None
         )
         if slot_still_free:
             matching_waitlist = (
@@ -573,14 +706,25 @@ def assign_appointment_room(
 
     clean_room = room_name.strip() or None
     if clean_room == appt.room_name:
-        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote("Room assignment is unchanged."), status_code=303)
+        return RedirectResponse(
+            url=f"/appointments/{appt.id}?err=" + quote("Room assignment is unchanged."),
+            status_code=303,
+        )
 
     room_conflict = has_room_collision(
-        db, clean_room, appt.slot_date, appt.start_time, appt.duration_mins, exclude_id=appt.id
+        db,
+        clean_room,
+        appt.slot_date,
+        appt.start_time,
+        appt.duration_mins,
+        exclude_id=appt.id,
     )
     if room_conflict:
         holder = room_conflict.provider.name if room_conflict.provider else "another provider"
-        err = f"Room Collision: {clean_room} is already booked by {holder} at {room_conflict.start_time.strftime('%H:%M')}."
+        err = (
+            f"Room Collision: {clean_room} is already booked by {holder} at "
+            f"{room_conflict.start_time.strftime('%H:%M')}."
+        )
         return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote(err), status_code=303)
 
     old_room = appt.room_name or "Unassigned"
@@ -597,7 +741,10 @@ def assign_appointment_room(
         details=f"Room/equipment updated from {old_room} to {new_room}",
     )
     db.commit()
-    return RedirectResponse(url=f"/appointments/{appt.id}?msg=" + quote(f"Room updated to {new_room}."), status_code=303)
+    return RedirectResponse(
+        url=f"/appointments/{appt.id}?msg=" + quote(f"Room updated to {new_room}."),
+        status_code=303,
+    )
 
 
 @router.post("/{appointment_id}/status")
@@ -621,6 +768,10 @@ def update_status(
         raise HTTPException(status_code=403, detail="Access denied to this appointment.")
 
     old_status = appt.status
+    if old_status == "open":
+        err = "Illegal move: an open slot must be booked with a patient first."
+        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote(err), status_code=303)
+
     allowed = ALLOWED_TRANSITIONS.get(old_status, [])
 
     if new_status == "cancelled":
@@ -672,7 +823,10 @@ def update_status(
         db.commit()
         banner = "Appointment cancelled."
         if matching_count > 0:
-            banner += f" Waitlist Match: {matching_count} waiting patient(s) match {appt.slot_date} — backfill below!"
+            banner += (
+                f" Waitlist Match: {matching_count} waiting patient(s) match "
+                f"{appt.slot_date} — backfill below!"
+            )
         return RedirectResponse(
             url=f"/appointments/{appt.id}?msg=" + quote(banner),
             status_code=303,
@@ -705,14 +859,18 @@ def dismiss_unconfirmed_alert(
 
     if appt.status != "requested":
         return RedirectResponse(
-            url="/dashboard?err=" + quote("Only unconfirmed (requested) appointments have active alerts."),
+            url="/dashboard?err="
+            + quote("Only unconfirmed (requested) appointments have active alerts."),
             status_code=303,
         )
 
     appt.alert_dismissed_at = datetime.now(timezone.utc)
     db.commit()
     return RedirectResponse(
-        url="/dashboard?msg=" + quote(f"Alert dismissed for {appt.patient_name}. It will reappear if still unconfirmed 1 hour before start."),
+        url="/dashboard?msg="
+        + quote(
+            f"Alert dismissed for {appt.patient_name}. It will reappear if still unconfirmed 1 hour before start."
+        ),
         status_code=303,
     )
 
@@ -734,19 +892,49 @@ def reassign_primary_provider(
         raise HTTPException(status_code=404, detail="Appointment not found.")
 
     if new_provider_id == appt.provider_id:
-        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote("Already assigned to this provider."), status_code=303)
+        return RedirectResponse(
+            url=f"/appointments/{appt.id}?err=" + quote("Already assigned to this provider."),
+            status_code=303,
+        )
 
     target = db.query(User).filter(User.id == new_provider_id, User.role == "provider").first()
     if not target:
-        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote("Invalid provider."), status_code=303)
+        return RedirectResponse(
+            url=f"/appointments/{appt.id}?err=" + quote("Invalid provider."), status_code=303
+        )
 
-    conflict = has_time_collision(db, new_provider_id, appt.slot_date, appt.start_time, appt.duration_mins, exclude_id=appt.id)
+    conflict = has_time_collision(
+        db,
+        new_provider_id,
+        appt.slot_date,
+        appt.start_time,
+        appt.duration_mins,
+        exclude_id=appt.id,
+    )
     if conflict:
-        err = f"Cannot reassign: {target.name} has a conflicting slot at {conflict.start_time.strftime('%H:%M')}."
+        err = (
+            f"Cannot reassign: {target.name} has a conflicting slot at "
+            f"{conflict.start_time.strftime('%H:%M')}."
+        )
         return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote(err), status_code=303)
 
     old_name = appt.provider.name
-    appt.supporting_providers = [sp for sp in appt.supporting_providers if sp.id != new_provider_id]
+    removed_supporting = next(
+        (sp for sp in appt.supporting_providers if sp.id == new_provider_id), None
+    )
+    if removed_supporting:
+        appt.supporting_providers = [
+            sp for sp in appt.supporting_providers if sp.id != new_provider_id
+        ]
+        log_audit(
+            db,
+            appointment_id=appt.id,
+            actor_id=user.id,
+            event_type="care_team_removed",
+            old_value=removed_supporting.name,
+            details=f"Removed {removed_supporting.name} from supporting care team upon promotion to primary provider",
+        )
+
     appt.provider_id = new_provider_id
 
     log_audit(
@@ -759,7 +947,10 @@ def reassign_primary_provider(
         details=f"Reassigned primary provider from {old_name} to {target.name}",
     )
     db.commit()
-    return RedirectResponse(url=f"/appointments/{appt.id}?msg=" + quote(f"Reassigned to {target.name}."), status_code=303)
+    return RedirectResponse(
+        url=f"/appointments/{appt.id}?msg=" + quote(f"Reassigned to {target.name}."),
+        status_code=303,
+    )
 
 
 @router.post("/{appointment_id}/care-team/add")
@@ -779,17 +970,32 @@ def add_supporting_provider(
         raise HTTPException(status_code=404, detail="Appointment not found.")
 
     if user.role != "front_desk" and appt.provider_id != user.id:
-        raise HTTPException(status_code=403, detail="Only front-desk or the primary provider can add supporting providers.")
+        raise HTTPException(
+            status_code=403,
+            detail="Only front-desk or the primary provider can add supporting providers.",
+        )
 
     if supporting_provider_id == appt.provider_id:
-        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote("Primary provider is already on this appointment."), status_code=303)
+        return RedirectResponse(
+            url=f"/appointments/{appt.id}?err="
+            + quote("Primary provider is already on this appointment."),
+            status_code=303,
+        )
 
-    target = db.query(User).filter(User.id == supporting_provider_id, User.role == "provider").first()
+    target = (
+        db.query(User).filter(User.id == supporting_provider_id, User.role == "provider").first()
+    )
     if not target:
-        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote("Invalid provider."), status_code=303)
+        return RedirectResponse(
+            url=f"/appointments/{appt.id}?err=" + quote("Invalid provider."), status_code=303
+        )
 
     if any(sp.id == supporting_provider_id for sp in appt.supporting_providers):
-        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote("Provider is already on the care team."), status_code=303)
+        return RedirectResponse(
+            url=f"/appointments/{appt.id}?err="
+            + quote("Provider is already on the care team."),
+            status_code=303,
+        )
 
     appt.supporting_providers.append(target)
     log_audit(
@@ -801,7 +1007,10 @@ def add_supporting_provider(
         details=f"Added {target.name} as supporting provider",
     )
     db.commit()
-    return RedirectResponse(url=f"/appointments/{appt.id}?msg=" + quote(f"Added {target.name} to care team."), status_code=303)
+    return RedirectResponse(
+        url=f"/appointments/{appt.id}?msg=" + quote(f"Added {target.name} to care team."),
+        status_code=303,
+    )
 
 
 @router.post("/{appointment_id}/care-team/{provider_id}/remove")
@@ -824,11 +1033,17 @@ def remove_supporting_provider(
         raise HTTPException(status_code=403, detail="Access denied.")
 
     if user.role == "provider" and appt.provider_id != user.id and provider_id != user.id:
-        raise HTTPException(status_code=403, detail="Supporting providers can only remove themselves from a care team.")
+        raise HTTPException(
+            status_code=403,
+            detail="Supporting providers can only remove themselves from a care team.",
+        )
 
     target = next((sp for sp in appt.supporting_providers if sp.id == provider_id), None)
     if not target:
-        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote("Provider not in care team."), status_code=303)
+        return RedirectResponse(
+            url=f"/appointments/{appt.id}?err=" + quote("Provider not in care team."),
+            status_code=303,
+        )
 
     appt.supporting_providers = [sp for sp in appt.supporting_providers if sp.id != provider_id]
     log_audit(
@@ -840,7 +1055,10 @@ def remove_supporting_provider(
         details=f"Removed {target.name} from care team",
     )
     db.commit()
-    return RedirectResponse(url=f"/appointments/{appt.id}?msg=" + quote(f"Removed {target.name} from care team."), status_code=303)
+    return RedirectResponse(
+        url=f"/appointments/{appt.id}?msg=" + quote(f"Removed {target.name} from care team."),
+        status_code=303,
+    )
 
 
 @router.post("/{appointment_id}/notes")
@@ -866,7 +1084,10 @@ def add_visit_note(
         raise HTTPException(status_code=403, detail="You are not assigned to this appointment.")
 
     if not content.strip():
-        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote("Visit note cannot be empty."), status_code=303)
+        return RedirectResponse(
+            url=f"/appointments/{appt.id}?err=" + quote("Visit note cannot be empty."),
+            status_code=303,
+        )
 
     note = VisitNote(appointment_id=appt.id, author_id=user.id, content=content.strip())
     db.add(note)
@@ -879,7 +1100,9 @@ def add_visit_note(
         details=f"Visit note added by {user.name}",
     )
     db.commit()
-    return RedirectResponse(url=f"/appointments/{appt.id}?msg=" + quote("Visit note added."), status_code=303)
+    return RedirectResponse(
+        url=f"/appointments/{appt.id}?msg=" + quote("Visit note added."), status_code=303
+    )
 
 
 @router.post("/{appointment_id}/notes/{note_id}/edit")
@@ -890,16 +1113,42 @@ def edit_visit_note(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    note = db.query(VisitNote).filter(VisitNote.id == note_id, VisitNote.appointment_id == appointment_id).first()
+    note = (
+        db.query(VisitNote)
+        .filter(VisitNote.id == note_id, VisitNote.appointment_id == appointment_id)
+        .first()
+    )
     if not note:
         raise HTTPException(status_code=404, detail="Visit note not found.")
 
     if note.author_id != user.id:
-        raise HTTPException(status_code=403, detail="Only the provider who wrote this note can edit it.")
+        raise HTTPException(
+            status_code=403, detail="Only the provider who wrote this note can edit it."
+        )
 
     if not content.strip():
-        return RedirectResponse(url=f"/appointments/{appointment_id}?err=" + quote("Visit note cannot be empty."), status_code=303)
+        return RedirectResponse(
+            url=f"/appointments/{appointment_id}?err=" + quote("Visit note cannot be empty."),
+            status_code=303,
+        )
 
-    note.content = content.strip()
+    old_content = note.content
+    new_content = content.strip()
+    if new_content == old_content:
+        return RedirectResponse(
+            url=f"/appointments/{appointment_id}?msg=" + quote("No changes made to visit note."),
+            status_code=303,
+        )
+
+    note.content = new_content
+    log_audit(
+        db,
+        appointment_id=appointment_id,
+        actor_id=user.id,
+        event_type="note_edited",
+        details=f"Visit note #{note.id} edited by {user.name}. Previous text: {old_content}",
+    )
     db.commit()
-    return RedirectResponse(url=f"/appointments/{appointment_id}?msg=" + quote("Visit note updated."), status_code=303)
+    return RedirectResponse(
+        url=f"/appointments/{appointment_id}?msg=" + quote("Visit note updated."), status_code=303
+    )

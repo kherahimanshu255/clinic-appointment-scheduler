@@ -1,12 +1,14 @@
 from datetime import datetime, timezone
 from sqlalchemy import (
-    Column, Integer, String, Boolean, Date, Time, DateTime, Text, ForeignKey, UniqueConstraint
+    Column, Integer, String, Boolean, Date, Time, DateTime, Text, ForeignKey
 )
 from sqlalchemy.orm import relationship
 from app.database import Base
 
+
 def utcnow():
     return datetime.now(timezone.utc)
+
 
 class User(Base):
     __tablename__ = "users"
@@ -18,6 +20,7 @@ class User(Base):
     role = Column(String(20), nullable=False)  # 'front_desk' or 'provider'
     specialty = Column(String(100), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow)
+
 
 class Appointment(Base):
     __tablename__ = "appointments"
@@ -44,16 +47,22 @@ class Appointment(Base):
     supporting_providers = relationship(
         "User",
         secondary="appointment_supporting_providers",
-        backref="supporting_appointments"
+        backref="supporting_appointments",
     )
     notes = relationship("VisitNote", back_populates="appointment", order_by="VisitNote.created_at")
-    audit_logs = relationship("AuditLog", back_populates="appointment", order_by="AuditLog.created_at")
+    audit_logs = relationship(
+        "AuditLog",
+        back_populates="appointment",
+        order_by="AuditLog.created_at, AuditLog.id",
+    )
+
 
 class AppointmentSupportingProvider(Base):
     __tablename__ = "appointment_supporting_providers"
 
     appointment_id = Column(Integer, ForeignKey("appointments.id", ondelete="CASCADE"), primary_key=True)
     provider_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+
 
 class VisitNote(Base):
     __tablename__ = "visit_notes"
@@ -67,6 +76,7 @@ class VisitNote(Base):
 
     appointment = relationship("Appointment", back_populates="notes")
     author = relationship("User")
+
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
@@ -82,6 +92,7 @@ class AuditLog(Base):
 
     appointment = relationship("Appointment", back_populates="audit_logs")
     actor = relationship("User")
+
 
 class WaitlistEntry(Base):
     __tablename__ = "waitlist_entries"

@@ -35,14 +35,14 @@
 <div class="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700">{{ err }}</div>
 {% endif %}
 
-<!-- Goal 10: 1-Hour Urgent (Reappears Even If Dismissed) & 24-Hour Upcoming Unconfirmed Alerts -->
+<!-- Goal 10: 1-Hour Urgent (Reappears Even If Dismissed & Stays Visible If Overdue) & 24-Hour Upcoming Unconfirmed Alerts -->
 {% if urgent_1h or upcoming_24h %}
 <div class="space-y-3 mb-6">
     {% if urgent_1h %}
     <div class="bg-red-50 border-l-4 border-red-600 p-4 rounded-r-xl shadow-sm">
         <div class="flex items-center justify-between mb-2">
             <h2 class="text-sm font-bold text-red-900">
-                Urgent Alert: {{ urgent_1h|length }} Unconfirmed Appointment(s) Starting Within 1 Hour
+                Urgent Alert: {{ urgent_1h|length }} Unconfirmed Appointment(s) Starting Within 1 Hour or Overdue
             </h2>
             <span class="text-[11px] font-bold uppercase bg-red-600 text-white px-2 py-0.5 rounded">Action Required</span>
         </div>
@@ -52,13 +52,17 @@
                 <div>
                     <strong class="text-red-950">{{ item.appt.patient_name }}</strong>
                     <span class="text-red-800">
+                        {% if item.overdue %}
+                        · {{ item.appt.start_time.strftime('%H:%M') }} (<strong>OVERDUE by {{ -item.mins_away }} mins</strong>)
+                        {% else %}
                         · {{ item.appt.start_time.strftime('%H:%M') }} (in {{ item.mins_away }} mins)
+                        {% endif %}
                         · {{ item.appt.provider.name }}
                         {% if item.appt.patient_contact %} · {{ item.appt.patient_contact }}{% endif %}
                     </span>
                     {% if item.reappeared %}
                     <span class="ml-1.5 text-[10px] font-bold uppercase bg-red-200 text-red-900 px-1.5 py-0.5 rounded">
-                        Reappeared (&lt; 1h)
+                        Reappeared (&le; 1h)
                     </span>
                     {% endif %}
                 </div>
@@ -129,7 +133,7 @@
     <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
         <p class="text-xs font-semibold uppercase text-slate-400">Appointments Today</p>
         <p class="text-3xl font-bold text-slate-900 mt-1">{{ total_booked_today }}</p>
-        <p class="text-xs text-slate-500 mt-1">Scheduled for {{ today_str }}</p>
+        <p class="text-xs text-slate-500 mt-1">Active scheduled (excl. cancelled)</p>
     </div>
 
     <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
@@ -156,6 +160,7 @@
     <!-- Status Breakdown -->
     <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
         <h2 class="text-base font-bold text-slate-900 mb-3">Today's Breakdown by Status</h2>
+        {% set total_all_today = status_counts.values()|sum %}
         <div class="space-y-2.5 text-sm">
             {% set status_labels = [
                 ('requested', 'Requested (Unconfirmed)', 'bg-amber-500'),
@@ -167,7 +172,7 @@
             ] %}
             {% for key, label, color in status_labels %}
             {% set cnt = status_counts[key] %}
-            {% set pct = ((cnt / total_booked_today) * 100)|round|int if total_booked_today > 0 else 0 %}
+            {% set pct = ((cnt / total_all_today) * 100)|round|int if total_all_today > 0 else 0 %}
             <div>
                 <div class="flex justify-between text-xs mb-1">
                     <span class="font-medium text-slate-700">{{ label }}</span>
@@ -210,7 +215,7 @@
             </table>
         </div>
         {% else %}
-        <p class="text-sm text-slate-500 py-8 text-center">No booked appointments scheduled for today yet.</p>
+        <p class="text-sm text-slate-500 py-8 text-center">No active appointments scheduled for today yet.</p>
         {% endif %}
     </div>
 </div>

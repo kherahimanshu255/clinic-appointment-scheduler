@@ -182,7 +182,12 @@
                 <div class="p-4 rounded-lg bg-slate-50 border border-slate-200">
                     <div class="flex items-center justify-between text-xs text-slate-500 mb-2">
                         <strong>{{ note.author.name }}</strong>
-                        <span>{{ note.created_at.strftime('%Y-%m-%d %H:%M UTC') }}</span>
+                        <span>
+                            {{ note.created_at.strftime('%Y-%m-%d %H:%M UTC') }}
+                            {% if note.updated_at and note.updated_at > note.created_at %}
+                            · <em class="text-slate-600">(edited {{ note.updated_at.strftime('%Y-%m-%d %H:%M UTC') }})</em>
+                            {% endif %}
+                        </span>
                     </div>
                     <p class="text-sm text-slate-800 whitespace-pre-line">{{ note.content }}</p>
 
@@ -247,6 +252,12 @@
                         Removed Supporting Provider: {{ log.old_value }}
                     {% elif log.event_type == 'note_added' %}
                         Visit Note Added
+                    {% elif log.event_type == 'note_edited' %}
+                        Visit Note Edited
+                    {% elif log.event_type == 'slot_archived' %}
+                        Slot Archived
+                    {% elif log.event_type == 'slot_restored' %}
+                        Slot Restored
                     {% else %}
                         {{ log.event_type }}
                     {% endif %}
