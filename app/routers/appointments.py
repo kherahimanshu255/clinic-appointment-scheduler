@@ -11,12 +11,11 @@ from sqlalchemy.orm import Session, joinedload
 from app.database import get_db
 from app.models import User, Appointment, VisitNote, AuditLog
 from app.auth import get_current_user, require_front_desk
-from app.routers.slots import has_time_collision
+from app.routers.slots import has_time_collision, has_room_collision, CLINIC_ROOMS
 
 router = APIRouter(prefix="/appointments")
 templates = Jinja2Templates(directory="app/templates")
 
-# Clinic local timezone (IST = UTC+5:30) so "scheduled time has passed" matches local clinic clock
 CLINIC_TZ = timezone(timedelta(hours=5, minutes=30))
 
 ALLOWED_TRANSITIONS = {
@@ -85,7 +84,6 @@ def list_appointments(
         .filter(Appointment.is_archived == False)
     )
 
-    # Goal 1 & 5: Providers see only appointments where they are primary OR supporting provider
     if user.role == "provider":
         query = query.filter(
             or_(
@@ -94,7 +92,6 @@ def list_appointments(
             )
         )
 
-    # Goal 6: Server-side search, filters, sorting & pagination
     if q.strip():
         query = query.filter(Appointment.patient_name.ilike(f"%{q.strip()}%"))
 
@@ -139,7 +136,6 @@ def list_appointments(
         .all()
     )
 
-    # Open slots available to book (strictly future date/time in clinic timezone)
     now_clinic = datetime.now(CLINIC_TZ)
     today_clinic = now_clinic.date()
     current_time_clinic = now_clinic.time()
@@ -208,7 +204,6 @@ def book_open_slot(
     if not patient_name.strip():
         return RedirectResponse(url="/appointments?err=" + quote("Patient name is required."), status_code=303)
 
-    # Goal 2: Same record transitions from open slot to requested appointment
     slot.patient_name = patient_name.strip()
     slot.patient_contact = patient_contact.strip() or None
     slot.status = "requested"
@@ -268,6 +263,7 @@ def appointment_detail(
         {
             "user": user,
             "appt": appt,
+            "rooms": CLINIC_ROOMS,
             "all_providers": all_providers,
             "available_supporting": available_supporting,
             "allowed_next": ALLOWED_TRANSITIONS.get(appt.status, []),
@@ -275,6 +271,46 @@ def appointment_detail(
             "err": err,
         },
     )
+
+
+@router.post("/{appointment_id}/room")
+def assign_appointment_room(
+    appointment_id: int,
+    room_name: str = Form(""),
+    user: User = Depends(require_front_desk),
+    db: Session = Depends(get_db),
+):
+    appt = db.query(Appointment).filter(Appointment.id == appointment_id).first()
+    if not appt:
+        raise HTTPException(status_code=404, detail="Appointment not found.")
+
+    clean_room = room_name.strip() or None
+    if clean_room == appt.room_name:
+        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote("Room assignment is unchanged."), status_code=303)
+
+    room_conflict = has_room_collision(
+        db, clean_room, appt.slot_date, appt.start_time, appt.duration_mins, exclude_id=appt.id
+    )
+    if room_conflict:
+        holder = room_conflict.provider.name if room_conflict.provider else "another provider"
+        err = f"Room Collision: {clean_room} is already booked by {holder} at {room_conflict.start_time.strftime('%H:%M')}."
+        return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote(err), status_code=303)
+
+    old_room = appt.room_name or "Unassigned"
+    new_room = clean_room or "Unassigned"
+    appt.room_name = clean_room
+
+    log_audit(
+        db,
+        appointment_id=appt.id,
+        actor_id=user.id,
+        event_type="room_assigned",
+        old_value=old_room,
+        new_value=new_room,
+        details=f"Room/equipment updated from {old_room} to {new_room}",
+    )
+    db.commit()
+    return RedirectResponse(url=f"/appointments/{appt.id}?msg=" + quote(f"Room updated to {new_room}."), status_code=303)
 
 
 @router.post("/{appointment_id}/status")
@@ -300,7 +336,6 @@ def update_status(
     old_status = appt.status
     allowed = ALLOWED_TRANSITIONS.get(old_status, [])
 
-    # Goal 4: Strict state machine validation with clear server messages
     if new_status == "cancelled":
         if old_status in ["checked_in", "completed"]:
             err = f"Illegal move: cannot cancel an appointment once it is '{old_status}'."
@@ -380,7 +415,7 @@ def dismiss_unconfirmed_alert(
 def reassign_primary_provider(
     appointment_id: int,
     new_provider_id: int = Form(...),
-    user: User = Depends(require_front_desk),  # Goal 1: Front-desk only
+    user: User = Depends(require_front_desk),
     db: Session = Depends(get_db),
 ):
     appt = (
@@ -405,7 +440,6 @@ def reassign_primary_provider(
         return RedirectResponse(url=f"/appointments/{appt.id}?err=" + quote(err), status_code=303)
 
     old_name = appt.provider.name
-    # If target was listed as a supporting provider, promote them cleanly
     appt.supporting_providers = [sp for sp in appt.supporting_providers if sp.id != new_provider_id]
     appt.provider_id = new_provider_id
 
@@ -438,7 +472,6 @@ def add_supporting_provider(
     if not appt:
         raise HTTPException(status_code=404, detail="Appointment not found.")
 
-    # Only front-desk or the primary scheduling provider can add supporting providers
     if user.role != "front_desk" and appt.provider_id != user.id:
         raise HTTPException(status_code=403, detail="Only front-desk or the primary provider can add supporting providers.")
 
@@ -484,7 +517,6 @@ def remove_supporting_provider(
     if not can_access_appointment(user, appt):
         raise HTTPException(status_code=403, detail="Access denied.")
 
-    # Supporting providers can only remove themselves; only primary provider or front-desk can remove others
     if user.role == "provider" and appt.provider_id != user.id and provider_id != user.id:
         raise HTTPException(status_code=403, detail="Supporting providers can only remove themselves from a care team.")
 
@@ -512,7 +544,6 @@ def add_visit_note(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    # Goal 3: Providers add visit notes on their appointments
     if user.role != "provider":
         raise HTTPException(status_code=403, detail="Only providers can write visit notes.")
 
@@ -534,7 +565,6 @@ def add_visit_note(
     note = VisitNote(appointment_id=appt.id, author_id=user.id, content=content.strip())
     db.add(note)
 
-    # Goal 9: Record note addition in immutable timeline
     log_audit(
         db,
         appointment_id=appt.id,
@@ -558,7 +588,6 @@ def edit_visit_note(
     if not note:
         raise HTTPException(status_code=404, detail="Visit note not found.")
 
-    # Goal 3: Strictly enforced on server — only the author who wrote it can edit
     if note.author_id != user.id:
         raise HTTPException(status_code=403, detail="Only the provider who wrote this note can edit it.")
 

@@ -27,6 +27,7 @@ class Appointment(Base):
     slot_date = Column(Date, nullable=False, index=True)
     start_time = Column(Time, nullable=False)
     visit_type = Column(String(60), nullable=True, default="Initial Consultation")
+    room_name = Column(String(60), nullable=True)
     duration_mins = Column(Integer, nullable=False, default=30)
     is_archived = Column(Boolean, default=False, nullable=False)
 
@@ -73,7 +74,7 @@ class AuditLog(Base):
     id = Column(Integer, primary_key=True, index=True)
     appointment_id = Column(Integer, ForeignKey("appointments.id", ondelete="CASCADE"), nullable=False, index=True)
     actor_id = Column(Integer, ForeignKey("users.id"), nullable=False)
-    event_type = Column(String(50), nullable=False)  # status_change, care_team_added, care_team_removed, cancelled, note_added
+    event_type = Column(String(50), nullable=False)
     old_value = Column(String(100), nullable=True)
     new_value = Column(String(100), nullable=True)
     details = Column(Text, nullable=True)

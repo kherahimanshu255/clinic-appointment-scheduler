@@ -14,7 +14,7 @@
 <div class="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700">{{ err }}</div>
 {% endif %}
 
-<!-- Book an Open Slot (Goal 2) -->
+<!-- Book an Open Slot -->
 <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm mb-6">
     <h2 class="text-base font-bold text-slate-900 mb-3">Book an Open Slot</h2>
     {% if open_slots %}
@@ -24,7 +24,7 @@
             <select name="slot_id" required class="w-full border border-slate-300 rounded-lg px-2.5 py-2">
                 {% for s in open_slots %}
                 <option value="{{ s.id }}">
-                    {{ s.slot_date }} · {{ s.start_time.strftime('%H:%M') }} · {{ s.visit_type or 'Initial Consultation' }} ({{ s.duration_mins }}m) — {{ s.provider.name }}
+                    {{ s.slot_date }} · {{ s.start_time.strftime('%H:%M') }} · {{ s.visit_type or 'Initial Consultation' }} ({{ s.duration_mins }}m) — {{ s.provider.name }}{% if s.room_name %} [{{ s.room_name }}]{% endif %}
                 </option>
                 {% endfor %}
             </select>
@@ -50,7 +50,7 @@
     {% endif %}
 </div>
 
-<!-- Server-Side Search, Filter & Sort Controls (Goal 6) -->
+<!-- Server-Side Search, Filter & Sort Controls -->
 <form method="get" action="/appointments" class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-4 space-y-3 text-xs">
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
         <div class="lg:col-span-2">
@@ -120,7 +120,7 @@
             <thead class="bg-slate-50 text-slate-600 text-xs uppercase border-b border-slate-200">
                 <tr>
                     <th class="px-4 py-3">Date & Time</th>
-                    <th class="px-4 py-3">Visit Type</th>
+                    <th class="px-4 py-3">Visit Type & Room</th>
                     <th class="px-4 py-3">Patient</th>
                     <th class="px-4 py-3">Primary Provider</th>
                     <th class="px-4 py-3">Care Team</th>
@@ -134,8 +134,9 @@
                     <td class="px-4 py-3 whitespace-nowrap font-medium">
                         {{ a.slot_date }} · {{ a.start_time.strftime('%H:%M') }} ({{ a.duration_mins }}m)
                     </td>
-                    <td class="px-4 py-3 text-xs font-medium text-slate-700">
-                        {{ a.visit_type or 'Initial Consultation' }}
+                    <td class="px-4 py-3 text-xs">
+                        <div class="font-medium text-slate-800">{{ a.visit_type or 'Initial Consultation' }}</div>
+                        <div class="text-slate-500">{{ a.room_name or 'No room assigned' }}</div>
                     </td>
                     <td class="px-4 py-3">
                         <div class="font-medium text-slate-900">{{ a.patient_name or 'Unbooked Slot' }}</div>

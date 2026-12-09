@@ -18,6 +18,9 @@ with engine.begin() as conn:
     conn.execute(
         text("ALTER TABLE appointments ADD COLUMN IF NOT EXISTS visit_type VARCHAR(60)")
     )
+    conn.execute(
+        text("ALTER TABLE appointments ADD COLUMN IF NOT EXISTS room_name VARCHAR(60)")
+    )
 
 app = FastAPI(title="Clinic Appointment Scheduler")
 
