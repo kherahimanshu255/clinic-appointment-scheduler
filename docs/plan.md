@@ -1,45 +1,72 @@
-# 12-Hour Build Plan & Execution Log — ClinicFlow
+# Plan
 
-## 1. Execution Strategy
-To guarantee a working, deployed, and edge-case-verified product within a strict **12-hour budget**, development was structured into **5 incremental vertical slices**. Each slice produced a runnable, git-committed milestone before moving to the next layer—preventing late-stage integration failures.
+## How did you break the work into sessions?
+
+I split the project into **6 focused sessions**—**5 core sessions (~10.5 hours)** to deliver all 10 mandatory goals, cloud deployment, and initial documentation inside the 12-hour budget, followed by **1 stretch & polish session (~2.5 hours)** after verifying the core product ahead of schedule:
+
+- **Session 1 (~2.0 hrs) — Foundation, Schema & Server-Side Auth (Goal 1):**
+  - Scaffolded FastAPI, SQLAlchemy 2.x, Jinja2 templates, and Supabase PostgreSQL connection pooling (`app/config.py`, `app/database.py`, `app/main.py`).
+  - Defined initial core models (`User`, `Appointment`, `AppointmentSupportingProvider`, `VisitNote`, `AuditLog`) in `app/models.py`.
+  - Built `bcrypt` password hashing, signed `HttpOnly` session cookies (`itsdangerous`), login/logout routes, and FastAPI RBAC dependencies (`get_current_user`, `require_front_desk`) in `app/auth.py`.
+- **Session 2 (~2.5 hrs) — Slot Management, Bulk Generator & CSV Export (Goals 2 & 7):**
+  - Built single-slot creation, unbooked-slot editing, and soft archive/restore (`is_archived`) in `app/routers/slots.py` and `app/templates/slots.html`.
+  - Implemented minute-level provider interval overlap detection (`has_time_collision`) and `IST (UTC+5:30)` past-time guards.
+  - Built the front-desk recurring weekday bulk slot generator with an itemized `Created` vs. `Skipped` conflict report, plus single-day `.csv` schedule export (`/slots/export-csv`).
+- **Session 3 (~3.0 hrs) — Booking Flow, State Machine, Care Team, Notes, Audit & QA Hardening (Goals 2–6, 9):**
+  - Implemented single-record slot booking (`open → requested`), strict status transitions (`requested → confirmed → checked_in → completed`, clock-gated `no_show`, reason-required pre-check-in `cancelled`), front-desk provider reassignment, many-to-many care-team management, author-only visit notes (`403` on non-author edits), append-only `audit_logs`, and server-side search/filter/sort/pagination in `app/routers/appointments.py`.
+  - **Cross-Account QA & Edge-Case Hardening:** Tested multi-role flows across `desk@clinic.com`, `dr.sharma@clinic.com`, and `dr.nair@clinic.com`, catching and fixing two subtle edge cases:
+    1. Hiding earlier same-day past open slots from the booking dropdown (`Appointment.start_time > current_time_clinic` on `today_clinic`).
+    2. Restricting supporting providers from inviting or removing peer clinicians (limiting care-team invites to `front_desk` or the primary provider, while letting supporting providers self-remove).
+- **Session 4 (~1.5 hrs) — Role-Scoped Dashboard, 8-Week Chart & 24h/1h Alerts (Goals 8 & 10):**
+  - Built `app/routers/dashboard.py` and `app/templates/dashboard.html` with all 4 headline KPIs (*Appointments Today*, *Patients Checked In Right Now*, *No-Shows This Week*, *Confirmed Appointments Upcoming*), today's status and provider breakdowns, and a Chart.js 8-week weekly no-show trend chart.
+  - Implemented Goal 10 unconfirmed alerts (`< 24h` dismissible via `alert_dismissed_at`, automatically reappearing inside `< 1h` regardless of prior dismissal).
+- **Session 5 (~1.5 hrs) — Idempotent Seeding, Render + Supabase Deployment & Initial Docs:**
+  - Wrote `app/seed.py` (`if db.query(User).count() > 0: return`) to populate 8 weeks of historical visits, multi-provider care-team appointments, open slots, and unconfirmed alerts on initial startup.
+  - Deployed to Render Web Service + Supabase PostgreSQL (`ap-south-1`), verified live end-to-end flows, and wrote initial documentation.
+- **Session 6 (~2.5 hrs) — Optional Stretch Goals (4 of 9), UX Polish & Line-by-Line Audit:**
+  - Added 4 high-impact front-desk operational stretch features:
+    1. **Printable Day Sheet** (`/slots/day-sheet` + `app/templates/day_sheet.html` with `@media print` styling and arrival checkboxes).
+    2. **Per-Visit-Type Default Durations** (`VISIT_TYPE_DEFAULTS` with automatic duration sync on slot creation and bulk forms).
+    3. **Room / Equipment Assignment & Dual-Resource Collision Guards** (`CLINIC_ROOMS` + `has_room_collision()` across slot creation, editing, bulk generation, room updates, and waitlist backfill).
+    4. **Waitlist for Fully Booked Days** (`WaitlistEntry` table, FIFO waitlist queue on `/appointments`, open-slot matching, and 1-click backfill into freed cancelled windows without mutating cancelled audit history).
+  - Added idempotent startup `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` guards in `app/main.py` so the live Supabase schema upgraded cleanly without wiping seeded historical data.
+  - Refined UX defaults (`Today & Upcoming` default filter on `/slots` and `/appointments`, automatic full-history expansion when searching/filtering, and waitlist `+ Open Slot →` deep-links pre-filling date and provider on `/slots`), then audited all documentation files line by line.
 
 ---
 
-## 2. Session-by-Session Plan vs. Actual Execution
+## What order did you build in, and why that order?
 
-| Session | Target Scope & Core Goals | Planned | Actual | Status | Key Verification Checkpoint |
-| :--- | :--- | :---: | :---: | :---: | :--- |
-| **Session 1** | Repo setup, Supabase PostgreSQL connection, SQLAlchemy schema (`models.py`), `bcrypt` auth, signed HTTP-only cookies, and server-side RBAC (**Goal 1**). | 2.0h | 2.0h | Done | Verified login/logout across `front_desk` and `provider` accounts and `403` guards on restricted routes. |
-| **Session 2** | Availability slot CRUD, minute-level overlap collision detection, soft archive/restore (**Goal 2**), bulk recurring slot generator with collision report, and CSV export (**Goal 7**). | 2.5h | 2.5h | Done | Tested overlapping slot rejection, bulk weekday generation skip reports, and single-day `.csv` download. |
-| **Session 3** | Single-record booking (`open → requested`), strict status state machine (`no_show` clock guard & mandatory cancel reasons) (**Goal 4**), care-team management (**Goal 5**), author-only visit notes (**Goal 3**), server-side search/filter/sort/pagination (**Goal 6**), and immutable audit timeline (**Goal 9**). | 3.5h | 3.0h | Done | Cross-tested across all 3 accounts; caught and fixed supporting-provider removal permissions and same-day past slots in booking dropdown. |
-| **Session 4** | Role-scoped executive dashboard, today's KPIs, status/provider breakdowns, Chart.js 8-week no-show trend (**Goal 8**), and 24h/1h unconfirmed alert banners (**Goal 10**). | 2.0h | 1.5h | Done | Verified red `≤ 1h` and amber `≤ 24h` alert banners, 1-click confirmation, and role-scoped 8-week chart rendering. |
-| **Session 5** | Idempotent demo seed script (`app/seed.py`), startup auto-seed hook, live cloud deployment on Render, Incognito QA, and complete documentation (`SUBMISSION.md` + 5 `docs/*.md`). | 2.0h | 1.5h | Done | Verified live production URL (`clinic-appointment-scheduler-gnks.onrender.com`) with populated Supabase history and alerts. |
-| **Total** | **All 10 Core Goals + Live Deployment + Documentation** | **12.0h** | **10.5h** | **Complete** | **1.5h safety buffer preserved** |
+I built strictly **bottom-up by dependency and risk**:
+
+1. **Data Model & Server-Side RBAC First (Session 1):** Every downstream route depends on `User`, `Appointment`, and verified role/ownership checks. Locking down `get_current_user` and `require_front_desk` up front meant no route was ever written without server-side authorization.
+2. **Supply Side (`slots.py`) Before Demand Side (`appointments.py`) (Sessions 2 → 3):** Appointments cannot exist without availability slots, and booking/reassignment logic reuses `has_time_collision()` and `has_room_collision()` built during slot management.
+3. **Core Lifecycle & Audit Trail Before Analytics & Alerts (Sessions 3 → 4):** Dashboard KPIs, the 8-week no-show chart, and 24h/1h alert banners are read-only projections over appointment states (`confirmed`, `checked_in`, `completed`, `no_show`, `requested`). Validating every state transition and QA edge case first ensured dashboard metrics and alerts reflected accurate data.
+4. **Cloud Deployment & Verification Before Optional Stretch Features (Sessions 5 → 6):** Deploying all 10 mandatory goals early eliminated last-minute hosting surprises and left clean runway to add the 4 stretch features with safe `ALTER TABLE IF NOT EXISTS` schema upgrades.
 
 ---
 
-## 3. Prioritization & Risk Management Decisions
-1. **Database & State Machine First (Sessions 1–3):**
-   * *Risk:* Retrofitting RBAC, collision detection, or audit logging onto an already-built UI leads to missed endpoints and inconsistent history.
-   * *Mitigation:* Locked down the relational schema, `ALLOWED_TRANSITIONS` state machine, `has_time_collision()`, and `log_audit()` helper first before building analytics or deployment wrappers.
-2. **Timezone Parity Early (Session 3):**
-   * *Risk:* Local vs. cloud server clock mismatch (`UTC` on Render vs. `IST` in clinic operations) breaking `no_show` time guards and `24h/1h` alerts.
-   * *Mitigation:* Standardized all scheduling comparisons around `CLINIC_TZ = UTC+5:30` from Session 3 onward.
-3. **Seeded Data Before Deployment (Session 5):**
-   * *Risk:* Deploying an empty database makes the 8-week no-show chart and alert banners appear blank during evaluation.
-   * *Mitigation:* Built an idempotent `seed_demo_data()` routine that populates 8 weeks of historical `completed`/`no_show` outcomes, active multi-provider visits, and imminent unconfirmed appointments on boot.
-4. **Deferring Stretch Goals Until Core + Docs Were Complete:**
-   * Kept 100% of focus on the 10 mandatory requirements, edge-case hardening, live Render deployment, and clear architectural documentation rather than risking unfinished optional features.
+## What did you estimate versus what it actually took?
+
+| Workstream | Estimated | Actual | Variance & Notes |
+| :--- | :---: | :---: | :--- |
+| **Session 1: Auth, RBAC & Core Models (Goal 1)** | 2.0 hrs | 2.0 hrs | On target; SQLAlchemy + `itsdangerous` signed cookies worked cleanly. |
+| **Session 2: Slots, Collision Checks, Bulk Gen & CSV (Goals 2, 7)** | 2.0 hrs | 2.5 hrs | +0.5 hr for `IST` timezone edge cases and structured bulk `Created`/`Skipped` reporting. |
+| **Session 3: Booking, State Machine, Care Team, Notes, Search & QA (Goals 3–6, 9)** | 3.0 hrs | 3.0 hrs | On target, including cross-account QA fixes for same-day past slots and care-team invite permissions. |
+| **Session 4: Dashboard KPIs, 8-Week Chart & Alerts (Goals 8, 10)** | 2.0 hrs | 1.5 hrs | -0.5 hr saved using Tailwind utility cards and Chart.js CDN. |
+| **Session 5: Demo Seeding, Render/Supabase Deploy & Initial Docs** | 2.0 hrs | 1.5 hrs | -0.5 hr; Supabase Session Pooler + Render connected smoothly on first deploy. |
+| **Core Subtotal (Goals 1–10)** | **11.0 hrs** | **~10.5 hrs** | **Finished 1.5 hrs under the 12-hour budget.** |
+| **Session 6: 4 Stretch Features, UX Polish & Full Audit** | *Optional* | **~2.5 hrs** | Built printable day sheet, visit-type durations, room collisions, and waitlist backfill. |
+| **Total Combined Effort** | **12.0 hrs** | **~13.0 hrs** | **~10.5 hrs Core + ~2.5 hrs Stretch.** |
 
 ---
 
-## 4. Commit Progression
-Each milestone was committed cleanly to `main`:
-1. `chore: initialize project structure, database models, auth, and base layout`
-2. `feat: add availability slot management, overlap collision checks, bulk generator, and CSV export`
-3. `feat: add booking, strict state machine, care team permissions, author-only notes, and audit timeline`
-4. `fix: hide past open slots from booking dropdown and limit care-team invites to primary provider or front desk`
-5. `feat: add executive dashboard, KPIs, 8-week no-show chart, and 24h/1h unconfirmed alerts`
-6. `chore: add idempotent demo seed script with 8-week history and 24h/1h alert scenarios`
-7. `chore: run idempotent demo seed on application startup`
-8. `docs: add SUBMISSION.md and complete architecture, schema, plan, decisions, and AI prompt logs`
+## What did you cut when you ran short?
+
+All **10 mandatory goals** were completed in full (~10.5 hours), plus **4 of the 9 optional stretch ideas** (~2.5 hours). To keep scope disciplined and avoid introducing external background daemons or a third patient login tier, I intentionally cut the remaining **5 optional stretch ideas** and two nice-to-have enhancements:
+
+- **Cut Stretch Ideas (5 of 9):**
+  - *Automated SMS/email reminders* and *daily email digests of tomorrow's unconfirmed appointments* (would require external SMTP/Twilio credentials and a cron/worker process resilient to free-tier container sleep).
+  - *Patient-facing self-service booking portal* (would require a third authentication role, public registration/password reset, and patient-scoped privacy rules).
+  - *Recurring patient treatment series* and *per-visit billing notes* (would add multi-visit series cancellation states and financial ledger workflows outside core clinic scheduling).
+- **Cut Engineering Nice-to-Haves:**
+  - *HTMX partial-page swaps* (kept standard `303` Post-Redirect-Get submissions for predictable flash banners) and *automated `pytest` integration tests* (verified manually across all three demo accounts instead).

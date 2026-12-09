@@ -1,89 +1,106 @@
-# System Architecture — ClinicFlow
+# Architecture
 
-## 1. High-Level Architectural Style & Stack
-ClinicFlow is built as a **server-rendered, modular monolith** using **FastAPI** and **PostgreSQL**, intentionally avoiding a split SPA/API architecture so that authentication, authorization, validation, and HTML rendering share a single, deterministic request boundary.
+## What are the moving pieces, and how do they talk to each other?
 
-* **Backend Runtime:** Python 3 with **FastAPI** (`app/main.py`) and **Uvicorn** ASGI server.
-* **Persistence & ORM:** **SQLAlchemy 2.x** (`app/database.py`, `app/models.py`) connected to managed **PostgreSQL 15+ (Supabase)** via connection pooling (`pool_pre_ping=True`).
-* **Authentication & Session Layer:** Signed, HTTP-only session cookies via `itsdangerous.URLSafeTimedSerializer` (`app/auth.py`) paired with `bcrypt` password hashing.
-* **Presentation Layer:** Server-side **Jinja2** templates (`app/templates/`) styled with **Tailwind CSS** and enhanced with **Chart.js** for executive analytics.
-* **Cloud Deployment:** Hosted on **Render** (stateless web container) reading `DATABASE_URL` and `SECRET_KEY` from environment variables.
+**ClinicFlow** is a monolithic, server-rendered web application built with **FastAPI**, **Jinja2**, **SQLAlchemy 2.x**, and **PostgreSQL**. Rather than splitting into a separate SPA and JSON API, all HTTP routing, RBAC authorization, business-rule enforcement, and HTML rendering execute inside a single Python backend process over standard synchronous HTTP requests (`GET` and `POST-Redirect-Get`).
 
----
+```mermaid
+flowchart TD
+    FD(("Front Desk Staff"))
+    PR(("Provider Clinician"))
 
-## 2. System Component Map & Module Boundaries
+    subgraph Entry["1. Entry, Security & Session Layer"]
+        MAIN["app/main.py<br/>(Startup DDL, Seeding, Exception Handlers)"]
+        AUTH_R["app/routers/auth_routes.py<br/>(/login, /logout)"]
+        AUTH["app/auth.py<br/>(bcrypt + itsdangerous Signed Cookies + RBAC)"]
+        CFG["app/config.py<br/>(Env Settings)"]
+    end
 
-```text
-Browser (Front Desk / Provider)
-   │  HTTPS + Signed HTTP-Only Cookie (`clinic_session`)
-   ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│ FastAPI Application (`app/main.py`)                                   │
-│  ├── Startup Hook: `Base.metadata.create_all()` + `seed_demo_data()`  │
-│  │                                                                    │
-│  ├── Auth & RBAC Layer (`app/auth.py`)                                │
-│  │    ├── `get_current_user` (resolves cookie → `User` or 303)        │
-│  │    └── `require_front_desk` (enforces `role == 'front_desk'`)      │
-│  │                                                                    │
-│  ├── Domain Routers (`app/routers/`)                                  │
-│  │    ├── `auth_routes.py`   → `/login`, `/logout`                    │
-│  │    ├── `slots.py`         → `/slots`, CRUD, bulk-gen, CSV          │
-│  │    ├── `appointments.py`  → `/appointments`, state machine,        │
-│  │    │                        care team, notes, audit timeline       │
-│  │    └── `dashboard.py`     → `/dashboard`, KPIs, 8-wk chart,        │
-│  │                             24h/1h unconfirmed alert engine        │
-│  │                                                                    │
-│  └── ORM & Domain Models (`app/models.py`)                            │
-│       └── `User`, `Appointment`, `VisitNote`, `AuditLog`              │
-└───────────────────────────────┬───────────────────────────────────────┘
-                                │ SQLAlchemy Session (`get_db`)
-                                ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│ Managed PostgreSQL (Supabase)                                         │
-│  Tables: `users`, `appointments`, `appointment_supporting_providers`, │
-│          `visit_notes`, `audit_logs`                                  │
-└───────────────────────────────────────────────────────────────────────┘
+    subgraph Routers["2. Domain Routers & Business Logic"]
+        DASH["app/routers/dashboard.py<br/>(KPIs, Breakdowns, 8-Wk No-Show Chart, 24h/1h Alerts)"]
+        SLOTS["app/routers/slots.py<br/>(Slot CRUD, Dual Collision Guards, Bulk Gen, CSV, Day Sheet)"]
+        APPTS["app/routers/appointments.py<br/>(Booking, State Machine, Care Team, Notes, Audit, Waitlist)"]
+    end
+
+    subgraph UI["3. Presentation Layer (app/templates/)"]
+        TPL["7 Jinja2 Templates + Tailwind CSS + Chart.js<br/>(base, login, dashboard, slots, day_sheet, appointments, appointment_detail)"]
+    end
+
+    subgraph Data["4. Persistence Layer (Supabase PostgreSQL)"]
+        DB["app/database.py & app/models.py"]
+        T1[("users")]
+        T2[("appointments")]
+        T3[("appointment_supporting_providers")]
+        T4[("visit_notes")]
+        T5[("audit_logs")]
+        T6[("waitlist_entries")]
+    end
+
+    FD & PR -->|"HTTPS (Signed Session Cookie)"| MAIN
+    MAIN --> AUTH_R & DASH & SLOTS & APPTS
+    AUTH_R & DASH & SLOTS & APPTS --> AUTH
+    AUTH -.-> CFG
+    DASH & SLOTS & APPTS --> TPL
+    TPL -->|"Server-Rendered HTML / CSV"| FD & PR
+    DASH & SLOTS & APPTS --> DB
+    DB --> T1 & T2 & T3 & T4 & T5 & T6
 ```
 
-### Separation of Responsibilities
-* **`app/database.py`:** Manages SQLAlchemy engine creation, connection pool health checks (`pool_pre_ping`), and request-scoped session lifecycle (`get_db()` generator with guaranteed `db.close()`).
-* **`app/models.py`:** Defines relational tables, foreign keys, cascade rules, and eager-load relationships (`lazy="selectin"` for supporting providers, ordered relationships for notes and audit logs).
-* **`app/auth.py`:** Centralizes password verification (`bcrypt`), cookie signing/unsigning, and FastAPI dependency guards (`get_current_user`, `require_front_desk`).
-* **`app/routers/*.py`:** Each router owns one operational domain—authentication (`auth_routes.py`), provider availability (`slots.py`), clinical visit lifecycle (`appointments.py`), and operational analytics (`dashboard.py`)—keeping business rules close to the endpoints that mutate state.
+### Component Responsibilities & Interactions
+
+1. **Entry, Configuration & Startup (`app/main.py`, `app/config.py`):**
+   - Loads `DATABASE_URL` and `SECRET_KEY` from environment variables via Pydantic `BaseSettings`.
+   - On application startup, ensures all 6 tables exist (`Base.metadata.create_all`), runs idempotent `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` guards for incremental schema columns (`visit_type`, `room_name`, `alert_dismissed_at`), and invokes `seed_demo_data()` if the `users` table is empty.
+   - Registers custom `401` (redirect to `/login`) and `403` (clean access-denied banner) exception handlers.
+2. **Authentication & Server-Side RBAC (`app/auth.py`, `app/routers/auth_routes.py`):**
+   - Validates credentials against `bcrypt` password hashes (`passlib`).
+   - Issues an HMAC-signed, `HttpOnly`, `SameSite=Lax` cookie (`clinic_session`, 7-day TTL) via `itsdangerous.URLSafeTimedSerializer`.
+   - Injects `get_current_user` (any authenticated staff member) and `require_front_desk` (front-desk-only endpoints) via FastAPI `Depends()`, while record-level helpers (`can_access_appointment`, `note.author_id == user.id`) enforce ownership inside route handlers.
+3. **Domain Routers (`app/routers/`):**
+   - **`dashboard.py` (`GET /`):** Computes role-scoped headline KPIs, status/provider breakdowns, 8-week weekly no-show trend series, and active 24h / `< 1h` unconfirmed alerts in `IST (UTC+5:30)`.
+   - **`slots.py` (`/slots/*`):** Handles single-slot creation/editing/archiving, recurring weekday bulk generation with created/skipped reporting, dual-resource collision checks (`has_time_collision` for providers + `has_room_collision` for rooms/equipment), visit-type default durations (`VISIT_TYPE_DEFAULTS`), single-day `.csv` export (`/slots/export-csv`), and the printable front-desk day sheet (`/slots/day-sheet`).
+   - **`appointments.py` (`/appointments/*`):** Handles server-side search/filter/sort/pagination, single-record slot booking (`open → requested`), strict status transitions (`requested → confirmed → checked_in → completed`, clock-gated `no_show`, reason-required pre-check-in `cancelled`), provider/room reassignments, many-to-many care-team management, author-only visit notes, append-only audit logging, 24h alert dismissal, and the patient waitlist queue with open-slot matching and 1-click cancellation backfill.
+4. **Server-Rendered UI (`app/templates/`):**
+   - 7 Jinja2 templates (`base.html`, `login.html`, `dashboard.html`, `slots.html`, `day_sheet.html`, `appointments.html`, `appointment_detail.html`) styled with Tailwind CSS, using Chart.js for the 8-week no-show chart and `@media print` CSS for the front-desk day sheet.
+5. **Relational Database (`app/models.py`, `app/database.py`):**
+   - SQLAlchemy 2.x ORM models backed by PostgreSQL across **6 tables**: `users`, `appointments`, `appointment_supporting_providers`, `visit_notes`, `audit_logs`, and `waitlist_entries`.
 
 ---
 
-## 3. Request Lifecycle & End-to-End Data Flow
-Every state-mutating user action follows a strict **Post / Redirect / Get (PRG)** lifecycle with server-side validation:
+## Where does each piece run?
 
-1. **Authentication Resolution:** Incoming request hits a route protected by `Depends(get_current_user)` or `Depends(require_front_desk)`. `app/auth.py` verifies the HMAC signature on the `clinic_session` cookie and loads the active `User` row from PostgreSQL. Unauthenticated requests receive an immediate `303` redirect to `/login`.
-2. **Authorization & Scope Check:**
-   * Role-exclusive endpoints (bulk slot creation, primary provider reassignment) reject non-front-desk callers with `HTTP 403`.
-   * Record-level endpoints (`appointment_detail`, `update_status`, `add_visit_note`) verify `can_access_appointment(user, appt)`—permitting access only if `user.role == "front_desk"`, `appt.provider_id == user.id` (primary provider), or `user.id` is in `appt.supporting_providers`.
-3. **Domain Invariant Validation:**
-   * **Overlap Guard (`has_time_collision`):** Converts `(start_time, duration_mins)` into integer minutes from midnight `[start_min, end_min)` and queries active non-archived, non-cancelled slots for that provider and date where `existing_start < new_end AND existing_end > new_start`.
-   * **State Machine Guard (`ALLOWED_TRANSITIONS`):** Validates `(old_status → new_status)`, checks the clinic clock (`CLINIC_TZ = UTC+5:30`) before permitting `no_show`, and enforces a non-empty `cancel_reason` before `checked_in`.
-4. **Atomic Persistence & Append-Only Audit:** Within a single SQLAlchemy transaction (`db.commit()`), the primary record (`appointments` or `visit_notes`) is updated and a corresponding immutable row is appended to `audit_logs` via `log_audit()`.
-5. **PRG Response:** The server returns a `303 See Other` redirect with URL-encoded feedback (`?msg=...` or `?err=...`), preventing duplicate form submissions on browser refresh.
+| Component | Runtime Environment | Notes |
+| :--- | :--- | :--- |
+| **Browser Client** | User's web browser (Desktop / Tablet) | Receives server-rendered HTML, renders Tailwind CSS & Chart.js, and submits standard HTML forms over HTTPS. No client-side secrets or business-rule filtering. |
+| **Web Server & App Logic** | **Render Web Service** (Linux container running `uvicorn app.main:app`) | Executes all FastAPI routes, session signature verification, RBAC checks, collision detection, and Jinja2 template rendering in a single stateless process. |
+| **Database** | **Supabase Managed PostgreSQL** (`ap-south-1` Session Pooler) | Persists all 6 relational tables (`sslmode=require`, `pool_pre_ping=True`). All credentials (`DATABASE_URL`, `SECRET_KEY`) live strictly in Render environment variables. |
 
 ---
 
-## 4. Security & Access Control Boundaries
-* **Server-Side Enforcement Over UI Hiding:** Hiding buttons in Jinja2 templates is treated purely as UX convenience. Every privileged mutation re-verifies role and ownership on the server (`403 Forbidden` on unauthorized POST/GET requests).
-* **Account Enumeration Protection:** Failed login attempts return the identical generic error (`"Invalid email or password"`) and HTTP `401` status regardless of whether the email exists in `users`.
-* **Signed HTTP-Only Cookies:** Session cookies are marked `httponly=True` and `samesite="lax"`, preventing client-side JavaScript (`document.cookie`) from reading session tokens.
-* **Author-Only Note Immutability:** `POST /appointments/{id}/notes/{note_id}/edit` enforces `note.author_id == user.id` on the server—preventing front-desk staff and even fellow care-team doctors from altering another clinician's documentation.
-* **Append-Only Audit Trail:** `audit_logs` has zero `PUT`, `PATCH`, or `DELETE` routes anywhere in the application; history is strictly additive.
+## What is the request path for one representative user action, end to end?
+
+**Representative Action:** A front-desk user transitions a `confirmed` appointment to `no_show` (`POST /appointments/{appointment_id}/status` with `new_status=no_show`).
+
+1. **Browser Submission:** On `/appointments/{appointment_id}`, the front-desk staff member clicks **Mark No Show**, submitting a `POST` form with `new_status=no_show` and the `clinic_session` HTTP-only cookie.
+2. **Session & Role Verification (`app/auth.py`):** FastAPI resolves `user: User = Depends(get_current_user)`. `get_current_user` verifies the HMAC signature and 7-day timestamp on `clinic_session`, extracts `user_id`, and fetches the active `User` row from PostgreSQL (raising `401` and redirecting to `/login` if invalid or expired).
+3. **Record & Access Lookup (`app/routers/appointments.py`):** The handler queries `Appointment` by `appointment_id` and verifies `can_access_appointment(user, appt)` (`True` for `front_desk`; for `provider`, only if primary or supporting provider).
+4. **State-Machine & Clock Validation (`IST`):**
+   - Checks `new_status in ALLOWED_TRANSITIONS.get(appt.status, set())`—confirming the current status is `confirmed` (rejecting transitions from `requested`, `checked_in`, `completed`, or `cancelled` with an explanatory flash error).
+   - Computes the scheduled start `datetime` in `IST (UTC+5:30)` and enforces `now_clinic > scheduled_dt`. If the appointment start time has not yet passed, the server rejects the move and redirects with `"Cannot mark No Show before the scheduled appointment start time."`
+5. **Transactional Mutation & Append-Only Audit Log:**
+   - Updates `appt.status = "no_show"`.
+   - Inserts an immutable `AuditLog` row (`action="status_changed"`, `old_value="confirmed"`, `new_value="no_show"`, `actor_id=user.id`, `details="Status changed from confirmed to no_show"`).
+   - Commits both writes atomically in one SQLAlchemy transaction (`db.commit()`).
+6. **POST-Redirect-GET & Re-Render:**
+   - Returns HTTP `303 See Other` to `/appointments/{appointment_id}?msg=Status+updated+to+no+show.`.
+   - The browser issues `GET /appointments/{appointment_id}`, which renders `appointment_detail.html` with the updated `No Show` status badge, disabled downstream action buttons, and the new entry at the bottom of the immutable audit timeline.
 
 ---
 
-## 5. Timezone & Operational Clock Strategy
-Cloud containers on Render execute in `UTC`, whereas clinic staff operate in Indian Standard Time (`IST = UTC+5:30`). To prevent time-sensitive guards—such as blocking `no_show` before an appointment starts, hiding same-day past slots from the booking dropdown, and computing `≤ 1h` / `≤ 24h` unconfirmed alerts—from drifting by 5.5 hours, all schedule comparisons normalize timestamps against `CLINIC_TZ = timezone(timedelta(hours=5, minutes=30))`.
+## What did you decide *not* to build, and why?
 
----
-
-## 6. What We Deliberately Decided NOT to Build (and Why)
-1. **Separate REST API + Frontend SPA (React/Vue):** Splitting into two deployments would have consumed 3–4 hours on CORS, token refresh flows, client state synchronization, and build pipelines without improving any of the 10 core clinic workflows. Server-rendered Jinja2 + FastAPI kept the entire app cohesive and debuggable within 10.5 hours.
-2. **Patient Self-Service Booking Portal:** Adding a third user role (`patient`) would require separate registration/verification flows and field-level redaction so patients cannot view internal care-team notes or audit logs. Focusing exclusively on clinical staff (`front_desk` and `provider`) delivered complete, airtight RBAC across all 10 core requirements.
-3. **External SMS/Email Notification Workers:** Integrating Twilio/SendGrid webhooks and background task queues (Celery/Redis) introduces external failure modes and secret-key dependencies during grading. Instead, the dashboard surfaces real-time **1-hour urgent** and **24-hour follow-up** alert banners with 1-click confirmation directly inside the staff workflow.
-4. **Hard-Delete (`DELETE`) Endpoints:** Permanently deleting slots or appointments would cascade-destroy historical visit notes and audit logs, violating Goal 2 and Goal 9. Soft-archiving (`is_archived = True`) with restore capability preserves complete historical traceability.
+1. **Separate React/Vue SPA + REST/GraphQL API:** Rejected in favor of FastAPI + Jinja2 server rendering. A decoupled frontend would have consumed ~30–40% of the time budget on token refresh flows, CORS configuration, client-side state synchronization, and duplicate validation logic without adding any domain value to a clinic operations tool.
+2. **External Background Job Workers / Automated Reminders / Daily Email Digests:** Rejected Celery/Redis queues, SMS gateways (Twilio), and SMTP digests. Running background schedulers reliably on free-tier hosting (which sleeps after 15 minutes of inactivity) introduces missed-job failure modes and external API key dependencies; instead, unconfirmed appointments are surfaced synchronously via the live 24h / `< 1h` dashboard alert banner (Goal 10).
+3. **Patient-Facing Self-Service Portal & Third Authentication Role:** Rejected building public patient registration, password resets, and insurance intake forms. The core operational problem described in the brief is front-desk and clinician coordination, so keeping patient identity as lightweight contact fields (`patient_name`, `patient_contact`) kept authentication focused on the two required staff roles.
+4. **Recurring Patient Treatment Series & Per-Visit Billing Notes:** Omitted recurring multi-week patient bookings (which create complex partial-series cancellation/rescheduling states) and CPT/ICD billing ledgers (which require financial compliance rules) in favor of the four highest-impact front-desk workflow stretch features: printable day sheet, visit-type default durations, room/equipment collision guards, and waitlist cancellation backfill.
+5. **Multi-Tenant Clinic Organization Isolation:** Scoped the system to a single multi-provider clinic rather than multi-clinic tenancy (`clinic_id` partitioning and org-admin onboarding), keeping queries, RBAC, and demo seeding straightforward and verifiable.

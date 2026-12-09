@@ -3,14 +3,14 @@
 **Live Deployment:** [https://clinic-appointment-scheduler-gnks.onrender.com](https://clinic-appointment-scheduler-gnks.onrender.com)  
 *(Hosted on Render free tier backed by Supabase PostgreSQL — initial cold start after inactivity takes ~40–50 seconds.)*
 
-ClinicFlow is a full-stack, role-based clinical scheduling and operations platform built with **FastAPI**, **SQLAlchemy**, **PostgreSQL (Supabase)**, **Jinja2**, and **Tailwind CSS**. It enforces strict appointment lifecycle transitions, minute-level time-overlap collision detection, multi-provider care teams, immutable audit logging, and real-time operational analytics.
+ClinicFlow is a full-stack, role-based clinical scheduling and operations platform built with **FastAPI**, **SQLAlchemy**, **PostgreSQL (Supabase)**, **Jinja2**, and **Tailwind CSS**. It enforces strict appointment lifecycle transitions, dual-resource (provider + room) time-overlap collision detection, multi-provider care teams, waitlist cancellation backfill, immutable audit logging, and real-time operational analytics.
 
-* **Detailed Documentation:** [`SUBMISSION.md`](SUBMISSION.md) · [`docs/architecture.md`](docs/architecture.md) · [`docs/schema.md`](docs/schema.md) · [`docs/plan.md`](docs/plan.md) · [`docs/decisions.md`](docs/decisions.md) · [`docs/ai-prompts.md`](docs/ai-prompts.md)
+- **Detailed Documentation:** [`SUBMISSION.md`](SUBMISSION.md) · [`docs/architecture.md`](docs/architecture.md) · [`docs/schema.md`](docs/schema.md) · [`docs/plan.md`](docs/plan.md) · [`docs/decisions.md`](docs/decisions.md) · [`docs/ai-prompts.md`](docs/ai-prompts.md)
 
 ---
 
 ## Demo Credentials
-All demo accounts use the password **`demo1234`** (the database idempotently seeds 8 weeks of historical visits, active multi-provider appointments, and imminent confirmation alerts on startup):
+All demo accounts use the password **`demo1234`** (the database idempotently seeds 8 weeks of historical visits, active multi-provider appointments, a sample waitlist entry, and imminent confirmation alerts on startup):
 
 | Role | Staff Member | Email | Password |
 | :--- | :--- | :--- | :--- |
@@ -20,41 +20,40 @@ All demo accounts use the password **`demo1234`** (the database idempotently see
 
 ---
 
-## Core Engineering Features
+## Core Engineering Features (10 Main Goals)
 
-### 1. Server-Side RBAC & Authentication
-* Salted `bcrypt` password hashing and HMAC-signed HTTP-only session cookies (`itsdangerous`).
-* Server-side FastAPI dependency guards (`get_current_user`, `require_front_desk`) enforce role and record-level permissions on every route rather than relying on UI hiding.
-* Generic `401` login responses prevent account enumeration.
+1. **Accounts & Server-Side RBAC:** Email + salted `bcrypt` password login with HMAC-signed HTTP-only session cookies (`itsdangerous`), generic `401` enumeration-safe error responses, and server-side FastAPI dependency guards (`get_current_user`, `require_front_desk`) separating clinic-wide administrative permissions from provider-scoped actions.
+2. **Unified Appointment Slots & Overlap Protection:** Single-record lifecycle where slots start as `open` and transition in-place to `requested` upon booking, enforcing minute-interval overlap collision checks (`[start_min, end_min)`), edit locking once booked, and soft archiving (`is_archived = True`) with restore support.
+3. **Author-Restricted Clinical Visit Notes:** Chronological clinical observations restricted to assigned care-team providers, enforcing `note.author_id == user.id` (`403` otherwise) on edits so clinicians can only modify their own documentation.
+4. **Deterministic Appointment State Machine:** Enforces `requested → confirmed → checked_in → completed`, rejecting `no_show` until the scheduled start time has passed in clinic local time (`IST / UTC+5:30`) and blocking `cancelled` after check-in or without a mandatory cancellation reason.
+5. **Multi-Provider Care Teams:** Many-to-many secondary clinician assignments (`appointment_supporting_providers`) presenting providers with a unified view of primary and supporting visits, where primary providers and front desk manage team invites while supporting clinicians can self-remove.
+6. **Server-Side Search, Filtering & Pagination:** PostgreSQL-backed appointment registry supporting case-insensitive (`ILIKE`) patient search, multi-facet filters (provider, status, date range), multi-field sorting, and `LIMIT/OFFSET` pagination with total match counts.
+7. **Recurring Bulk Availability Generation & CSV Export:** Front-desk weekday schedule generator across date ranges reporting exact `Created` vs. `Skipped` counts with collision/past-time diagnostics, paired with single-day `.csv` schedule exports (`/slots/export-csv`).
+8. **Role-Scoped Executive Dashboard:** Real-time daily KPI cards (*Appointments Today*, *Patients Checked In Right Now*, *No-Shows This Week*, *Confirmed Appointments Upcoming*), status and provider workload breakdowns, and a Chart.js 8-week weekly no-show rate trend scoped by user role.
+9. **Immutable Audit Trail:** Append-only `audit_logs` timeline recording every booking, status transition (`old → new` + actor), cancellation reason, provider reassignment, room change, care-team update, and visit note addition with zero edit or delete endpoints.
+10. **Time-Tiered Unconfirmed Appointment Alerts:** Flags `requested` visits within 24 hours with a live navigation count badge, allowing front-desk staff to dismiss 24-hour alerts (`alert_dismissed_at`) while automatically resurfacing any visit still unconfirmed within 1 hour (`0–60 mins`) with 1-click confirmation.
 
-### 2. Availability Slots, Overlap Prevention & Bulk Scheduling
-* **Unified Single-Record Lifecycle:** Slots begin as `status = 'open'` and transition in-place to `requested` upon booking—preserving a single unbroken record and audit timeline.
-* **Minute-Interval Collision Detection:** Blocks overlapping schedules per provider and date (`existing_start < new_end AND existing_end > new_start`).
-* **Recurring Bulk Generator & CSV Export:** Front-desk staff can generate recurring weekday slot blocks with a Created vs. Skipped conflict report and export single-day schedules as `.csv`.
-* **Soft Archiving:** Slots are soft-archived (`is_archived = True`) with restore support so historical visit notes and audit logs are never orphaned.
+---
 
-### 3. Strict Appointment State Machine & Care Teams
-* **Enforced Lifecycle:** `requested → confirmed → checked_in → completed`, plus terminal `no_show` and `cancelled` states.
-* **Domain Guards:** Rejects `no_show` until the scheduled start time has passed in clinic local time (`IST / UTC+5:30`), blocks cancellation after `checked_in`, and requires a mandatory cancellation reason.
-* **Multi-Provider Care Teams:** Supports a primary provider alongside multiple supporting clinicians (`appointment_supporting_providers`). Primary providers and front desk manage team assignments, while supporting providers can self-remove without modifying peer assignments.
-* **Author-Only Clinical Notes:** Chronological visit notes restricted to assigned care-team clinicians, enforcing `note.author_id == user.id` on edits.
+## Extended Operational Features (4 Stretch Goals)
 
-### 4. Immutable Audit Trail & Executive Analytics
-* **Append-Only Audit Timeline:** Every booking, status transition, cancellation reason, provider reassignment, care-team update, and note addition is recorded in `audit_logs` with zero edit or delete endpoints.
-* **Role-Scoped Dashboard & 8-Week Trend:** Displays today's KPIs, status/provider breakdowns, a Chart.js 8-week weekly no-show rate trend, and real-time **1-hour urgent** / **24-hour follow-up** banners for unconfirmed visits with 1-click confirmation.
+1. **Printable Front-Desk Day Sheet:** Dedicated `/slots/day-sheet` operational schedule view with `@media print` styling, patient arrival checkboxes, provider filtering, full care-team listings, and one-click Print / Save as PDF.
+2. **Per-Visit-Type Default Durations:** Pre-configured clinical templates (`Follow-Up Visit: 15m`, `Initial Consultation: 30m`, `Physical Therapy Session: 45m`, `Dental Procedure: 60m`) that automatically populate slot durations across single and bulk scheduling forms.
+3. **Room & Equipment Assignment with Dual-Resource Collision Checks:** Allocates treatment rooms and equipment (`CLINIC_ROOMS`) during slot creation, editing, bulk generation, and appointment detail updates (`POST /appointments/{id}/room`), enforcing both clinician (`has_time_collision`) and room (`has_room_collision`) overlap prevention alongside audit logging.
+4. **Waitlist Queue & Cancellation Backfill:** Tracks unscheduled demand (`waitlist_entries`) on `/appointments`, surfaces matching open slots automatically, enables 1-click backfill into freed cancelled appointment windows (`POST /appointments/waitlist/{entry_id}/fill-cancelled/{cancelled_appt_id}`), and provides deep-links to pre-fill new open slots on `/slots`.
 
 ---
 
 ## Tech Stack
-* **Backend:** Python 3, FastAPI, Uvicorn, SQLAlchemy 2.x
-* **Database:** PostgreSQL 15+ (Supabase Session Pooler)
-* **Frontend:** Server-rendered Jinja2 Templates, Tailwind CSS, Chart.js
-* **Security & Auth:** `bcrypt`, `itsdangerous` signed HTTP-only cookies
-* **Deployment:** Render Web Service
+- **Backend:** Python 3, FastAPI, Uvicorn, SQLAlchemy 2.x
+- **Database:** PostgreSQL 15+ (Supabase Session Pooler, 6 relational tables)
+- **Frontend:** Server-rendered Jinja2 Templates, Tailwind CSS, Chart.js
+- **Security & Auth:** `bcrypt`, `itsdangerous` signed HTTP-only cookies
+- **Deployment:** Render Web Service
 
 ---
 
-## Local Setup (Optional)
+## Local Setup
 
 1. **Clone the repository and create a virtual environment:**
    ```bash
