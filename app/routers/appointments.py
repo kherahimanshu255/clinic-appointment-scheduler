@@ -5,7 +5,7 @@ from urllib.parse import quote, urlencode
 from fastapi import APIRouter, Request, Form, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import or_, and_
+from sqlalchemy import or_, and_, update
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
@@ -14,6 +14,7 @@ from app.auth import get_current_user, require_front_desk
 from app.routers.slots import (
     has_time_collision,
     has_room_collision,
+    is_in_past,
     CLINIC_ROOMS,
     VISIT_TYPE_DEFAULTS,
 )
@@ -297,42 +298,76 @@ def book_open_slot(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    slot = db.query(Appointment).filter(Appointment.id == slot_id).first()
-    if not slot or slot.is_archived:
+    clean_name = patient_name.strip()
+    if not clean_name:
         return RedirectResponse(
-            url="/appointments?err=" + quote("Slot not found or is archived."), status_code=303
+            url="/appointments?err=" + quote("Patient name is required."), status_code=303
+        )
+
+    clean_contact = patient_contact.strip() or None
+
+    slot = db.query(Appointment).filter(Appointment.id == slot_id).first()
+    if not slot:
+        return RedirectResponse(
+            url="/appointments?err=" + quote("Slot not found."), status_code=303
         )
 
     if user.role == "provider" and slot.provider_id != user.id:
         raise HTTPException(status_code=403, detail="Providers can only book their own slots.")
+
+    if is_in_past(slot.slot_date, slot.start_time):
+        return RedirectResponse(
+            url="/appointments?err=" + quote("Cannot book a slot in the past."), status_code=303
+        )
+
+    if slot.is_archived:
+        return RedirectResponse(
+            url="/appointments?err=" + quote("Slot is archived."), status_code=303
+        )
 
     if slot.status != "open":
         return RedirectResponse(
             url="/appointments?err=" + quote("This slot is already booked."), status_code=303
         )
 
-    if not patient_name.strip():
-        return RedirectResponse(
-            url="/appointments?err=" + quote("Patient name is required."), status_code=303
+    updated = (
+        db.execute(
+            update(Appointment)
+            .where(
+                Appointment.id == slot_id,
+                Appointment.status == "open",
+                Appointment.is_archived == False,
+            )
+            .values(
+                patient_name=clean_name,
+                patient_contact=clean_contact,
+                status="requested",
+            )
+            .execution_options(synchronize_session=False)
         )
+    )
 
-    slot.patient_name = patient_name.strip()
-    slot.patient_contact = patient_contact.strip() or None
-    slot.status = "requested"
+    if updated.rowcount != 1:
+        db.rollback()
+        return RedirectResponse(
+            url="/appointments?err="
+            + quote("This slot was just booked or archived by another action. Please pick another open slot."),
+            status_code=303,
+        )
 
     log_audit(
         db,
-        appointment_id=slot.id,
+        appointment_id=slot_id,
         actor_id=user.id,
         event_type="status_change",
         old_value="open",
         new_value="requested",
-        details=f"Booked for patient {slot.patient_name}",
+        details=f"Booked for patient {clean_name}",
     )
     db.commit()
 
     return RedirectResponse(
-        url=f"/appointments/{slot.id}?msg=" + quote("Appointment booked in Requested status."),
+        url=f"/appointments/{slot_id}?msg=" + quote("Appointment booked in Requested status."),
         status_code=303,
     )
 

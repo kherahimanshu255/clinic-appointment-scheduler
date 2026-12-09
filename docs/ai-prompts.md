@@ -122,4 +122,6 @@ A line-by-line audit from Claude comparing the repository code and schema agains
 
 ### What I corrected
 
-I reviewed every finding and applied targeted fixes to the code, templates, and documentation so they stay consistent with each other and with the project requirements.
+Addressed state-transition, bulk/edit validation, care-team and archive/restore checks, waitlist matching, alert/export visibility, login timing, and query/security hygiene from the first audit, plus atomic slot booking and server-side past-slot blocking on booking from the second audit.
+
+Documentation & audit alignment: Reconciled mismatches across README.md, SUBMISSION.md, docs/ai-prompts.md, docs/architecture.md, docs/decisions.md, and docs/schema.md to match the code and record the fixes concisely.
