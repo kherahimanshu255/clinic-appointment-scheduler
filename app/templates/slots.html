@@ -81,7 +81,7 @@
                 {% if user.role == 'front_desk' %}
                 <select name="provider_id" required class="w-full border border-slate-300 rounded-lg px-2.5 py-2">
                     {% for p in providers %}
-                    <option value="{{ p.id }}">{{ p.name }} ({{ p.specialty or 'General' }})</option>
+                    <option value="{{ p.id }}" {% if default_create_provider == p.id %}selected{% endif %}>{{ p.name }} ({{ p.specialty or 'General' }})</option>
                     {% endfor %}
                 </select>
                 {% else %}
@@ -92,7 +92,7 @@
 
             <div>
                 <label class="block text-xs font-medium text-slate-600 mb-1">Date</label>
-                <input type="date" name="slot_date" value="{{ today_str }}" min="{{ today_str }}" required class="w-full border border-slate-300 rounded-lg px-2.5 py-2">
+                <input type="date" name="slot_date" value="{{ default_create_date }}" min="{{ today_str }}" required class="w-full border border-slate-300 rounded-lg px-2.5 py-2">
             </div>
 
             <div>
@@ -150,17 +150,17 @@
                     <label class="block text-xs font-medium text-slate-600 mb-1">Provider</label>
                     <select name="provider_id" required class="w-full border border-slate-300 rounded-lg px-2 py-1.5">
                         {% for p in providers %}
-                        <option value="{{ p.id }}">{{ p.name }}</option>
+                        <option value="{{ p.id }}" {% if default_create_provider == p.id %}selected{% endif %}>{{ p.name }}</option>
                         {% endfor %}
                     </select>
                 </div>
                 <div>
                     <label class="block text-xs font-medium text-slate-600 mb-1">From Date</label>
-                    <input type="date" name="start_date" value="{{ today_str }}" min="{{ today_str }}" required class="w-full border border-slate-300 rounded-lg px-2 py-1.5">
+                    <input type="date" name="start_date" value="{{ default_create_date }}" min="{{ today_str }}" required class="w-full border border-slate-300 rounded-lg px-2 py-1.5">
                 </div>
                 <div>
                     <label class="block text-xs font-medium text-slate-600 mb-1">To Date</label>
-                    <input type="date" name="end_date" value="{{ today_str }}" min="{{ today_str }}" required class="w-full border border-slate-300 rounded-lg px-2 py-1.5">
+                    <input type="date" name="end_date" value="{{ default_create_date }}" min="{{ today_str }}" required class="w-full border border-slate-300 rounded-lg px-2 py-1.5">
                 </div>
             </div>
 
@@ -230,9 +230,20 @@
 <!-- Filter Bar & Slots Table -->
 <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
     <div class="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-        <h2 class="font-bold text-slate-800">Schedule Slots ({{ slots|length }})</h2>
+        <div>
+            <h2 class="font-bold text-slate-800">
+                Schedule Slots ({{ slots|length }})
+                {% if not filter_date and not show_past %}
+                <span class="ml-2 text-xs font-normal text-slate-500">Showing Today &amp; Upcoming</span>
+                {% endif %}
+            </h2>
+        </div>
         <form method="get" action="/slots" class="flex flex-wrap items-center gap-3 text-xs">
             <input type="date" name="filter_date" value="{{ filter_date }}" onchange="this.form.submit()" class="border border-slate-300 rounded px-2 py-1">
+            <label class="inline-flex items-center gap-1.5 text-slate-600 cursor-pointer">
+                <input type="checkbox" name="show_past" value="true" onchange="this.form.submit()" {% if show_past %}checked{% endif %}>
+                Show Past
+            </label>
             <label class="inline-flex items-center gap-1.5 text-slate-600 cursor-pointer">
                 <input type="checkbox" name="show_archived" value="true" onchange="this.form.submit()" {% if show_archived %}checked{% endif %}>
                 Show Archived
@@ -240,7 +251,7 @@
             <button type="submit" class="bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold px-3 py-1 rounded">
                 Filter
             </button>
-            {% if filter_date or show_archived %}
+            {% if filter_date or show_archived or show_past %}
             <a href="/slots" class="text-teal-700 hover:underline">Reset</a>
             {% endif %}
         </form>
@@ -314,7 +325,7 @@
                 {% else %}
                 <tr>
                     <td colspan="7" class="px-4 py-8 text-center text-slate-500">
-                        No slots found. Create one above or use Bulk Generate.
+                        No upcoming slots found. Create one above or check <strong>Show Past</strong>.
                     </td>
                 </tr>
                 {% endfor %}

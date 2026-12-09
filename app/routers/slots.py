@@ -115,7 +115,10 @@ def has_room_collision(
 def slots_page(
     request: Request,
     show_archived: bool = Query(False),
+    show_past: bool = Query(False),
     filter_date: str | None = Query(None),
+    prefill_date: str | None = Query(None),
+    prefill_provider: str | None = Query(None),
     msg: str | None = Query(None),
     err: str | None = Query(None),
     user: User = Depends(get_current_user),
@@ -123,6 +126,18 @@ def slots_page(
 ):
     providers = db.query(User).filter(User.role == "provider").order_by(User.name).all()
     today_clinic = datetime.now(CLINIC_TZ).date()
+
+    # Validate optional prefill parameters coming from the Waitlist "+ Open Slot" link
+    default_create_date = today_clinic.isoformat()
+    if prefill_date:
+        try:
+            parsed_prefill = date.fromisoformat(prefill_date)
+            if parsed_prefill >= today_clinic:
+                default_create_date = parsed_prefill.isoformat()
+        except ValueError:
+            pass
+
+    default_create_provider = int(prefill_provider) if (prefill_provider and prefill_provider.isdigit()) else None
 
     query = db.query(Appointment)
     if user.role == "provider":
@@ -137,6 +152,8 @@ def slots_page(
             query = query.filter(Appointment.slot_date == parsed_date)
         except ValueError:
             pass
+    elif not show_past:
+        query = query.filter(Appointment.slot_date >= today_clinic)
 
     slots = query.order_by(Appointment.slot_date.asc(), Appointment.start_time.asc()).all()
 
@@ -150,8 +167,11 @@ def slots_page(
             "visit_types": VISIT_TYPE_DEFAULTS,
             "rooms": CLINIC_ROOMS,
             "show_archived": show_archived,
+            "show_past": show_past,
             "filter_date": filter_date or "",
             "today_str": today_clinic.isoformat(),
+            "default_create_date": default_create_date,
+            "default_create_provider": default_create_provider,
             "msg": msg,
             "err": err,
             "bulk_report": None,
@@ -331,7 +351,12 @@ def bulk_generate_slots(
 
     if not target_provider or d_end < d_start or time_to_minutes(t_end) <= time_to_minutes(t_start) or not weekdays:
         err_msg = "Invalid bulk parameters: check provider, date range, weekdays, and time window."
-        slots = db.query(Appointment).filter(Appointment.is_archived == False).order_by(Appointment.slot_date.asc(), Appointment.start_time.asc()).all()
+        slots = (
+            db.query(Appointment)
+            .filter(Appointment.is_archived == False, Appointment.slot_date >= today_clinic)
+            .order_by(Appointment.slot_date.asc(), Appointment.start_time.asc())
+            .all()
+        )
         return templates.TemplateResponse(
             request,
             "slots.html",
@@ -342,8 +367,11 @@ def bulk_generate_slots(
                 "visit_types": VISIT_TYPE_DEFAULTS,
                 "rooms": CLINIC_ROOMS,
                 "show_archived": False,
+                "show_past": False,
                 "filter_date": "",
                 "today_str": today_clinic.isoformat(),
+                "default_create_date": today_clinic.isoformat(),
+                "default_create_provider": None,
                 "msg": None,
                 "err": err_msg,
                 "bulk_report": None,
@@ -392,7 +420,12 @@ def bulk_generate_slots(
 
     db.commit()
 
-    slots = db.query(Appointment).filter(Appointment.is_archived == False).order_by(Appointment.slot_date.asc(), Appointment.start_time.asc()).all()
+    slots = (
+        db.query(Appointment)
+        .filter(Appointment.is_archived == False, Appointment.slot_date >= today_clinic)
+        .order_by(Appointment.slot_date.asc(), Appointment.start_time.asc())
+        .all()
+    )
     bulk_report = {
         "provider_name": target_provider.name,
         "created": created_items,
@@ -409,8 +442,11 @@ def bulk_generate_slots(
             "visit_types": VISIT_TYPE_DEFAULTS,
             "rooms": CLINIC_ROOMS,
             "show_archived": False,
+            "show_past": False,
             "filter_date": "",
             "today_str": today_clinic.isoformat(),
+            "default_create_date": today_clinic.isoformat(),
+            "default_create_provider": None,
             "msg": f"Bulk generation complete: {len(created_items)} created, {len(skipped_items)} skipped.",
             "err": None,
             "bulk_report": bulk_report,

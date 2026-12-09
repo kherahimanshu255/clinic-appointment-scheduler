@@ -46,18 +46,37 @@
         </div>
     </form>
     {% else %}
-    <p class="text-sm text-slate-500">No open slots available right now. Add the patient to the <strong>Waitlist</strong> below or <a href="/slots" class="text-teal-700 font-medium underline">create availability slots</a>.</p>
+    <div class="flex flex-wrap items-center justify-between gap-3 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+        <span>No open slots are currently available. Queue the patient on the <strong>Waitlist</strong> below or open new availability.</span>
+        <a href="/slots" class="bg-teal-600 hover:bg-teal-700 text-white font-semibold px-3 py-1.5 rounded-lg whitespace-nowrap">
+            + Create New Slots →
+        </a>
+    </div>
     {% endif %}
 </div>
 
 <!-- Stretch Goal 6: Waitlist for Fully Booked Days -->
 <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm mb-6">
-    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+    <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
         <div>
             <h2 class="text-base font-bold text-slate-900">Waitlist for Fully Booked Days ({{ waitlist_rows|length }})</h2>
-            <p class="text-xs text-slate-500">Queue patients when a date or provider is full; matched automatically when a slot opens or an appointment cancels.</p>
+            <p class="text-xs text-slate-500">Queue patients when a date or provider has no open slots; matched automatically when a slot opens or an appointment cancels.</p>
         </div>
+        <a href="/slots" class="text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 px-3 py-1.5 rounded-lg whitespace-nowrap">
+            + Create New Slots →
+        </a>
     </div>
+
+    {% if unmatched_waitlist_count > 0 %}
+    <div class="mb-4 p-3 rounded-lg bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+        <div>
+            <strong>Action Needed:</strong> {{ unmatched_waitlist_count }} waitlisted patient(s) currently have <strong>no open slots</strong> on their requested date. Create new slots to accommodate them or wait for a cancellation.
+        </div>
+        <a href="/slots" class="bg-amber-600 hover:bg-amber-700 text-white font-semibold px-3 py-1.5 rounded-lg whitespace-nowrap">
+            Open Availability Slots →
+        </a>
+    </div>
+    {% endif %}
 
     <form method="post" action="/appointments/waitlist/add" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs pb-4 mb-4 border-b border-slate-100">
         <div>
@@ -138,7 +157,7 @@
                         <div class="text-slate-500">{{ w.visit_type }}</div>
                     </td>
                     <td class="px-3 py-2.5 text-slate-600">{{ w.notes or '—' }}</td>
-                    <td class="px-3 py-2.5">
+                    <td class="px-3 py-2.5 space-y-1.5">
                         {% if row.matching_slots %}
                         <form method="post" action="/appointments/waitlist/{{ w.id }}/assign" class="flex flex-wrap items-center gap-1.5">
                             <select name="slot_id" class="border border-emerald-300 bg-emerald-50 rounded px-2 py-1 text-xs">
@@ -152,10 +171,30 @@
                                 Book Match
                             </button>
                         </form>
-                        {% else %}
-                        <span class="inline-block bg-amber-50 border border-amber-200 text-amber-800 px-2 py-0.5 rounded font-medium">
-                            Day Full · Waiting for Opening
-                        </span>
+                        {% endif %}
+
+                        {% if row.freed_cancelled %}
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            {% for fc in row.freed_cancelled %}
+                            <form method="post" action="/appointments/waitlist/{{ w.id }}/fill-cancelled/{{ fc.id }}" class="inline">
+                                <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold px-2.5 py-1 rounded">
+                                    Fill Freed {{ fc.start_time.strftime('%H:%M') }} ({{ fc.provider.name }})
+                                </button>
+                            </form>
+                            {% endfor %}
+                        </div>
+                        {% endif %}
+
+                        {% if not row.matching_slots and not row.freed_cancelled %}
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="inline-block bg-amber-50 border border-amber-200 text-amber-800 px-2 py-0.5 rounded font-medium">
+                                No open slots on {{ w.preferred_date }}
+                            </span>
+                            <a href="/slots?prefill_date={{ w.preferred_date }}{% if w.provider_id %}&prefill_provider={{ w.provider_id }}{% endif %}"
+                               class="text-teal-700 hover:text-teal-900 font-semibold underline whitespace-nowrap">
+                                + Open Slot →
+                            </a>
+                        </div>
                         {% endif %}
                     </td>
                     <td class="px-3 py-2.5 text-right">
@@ -210,7 +249,7 @@
     </div>
 
     <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-3">
             <span class="font-medium text-slate-600">Sort by:</span>
             <select name="sort_by" class="border border-slate-300 rounded px-2 py-1">
                 <option value="datetime" {% if sort_by == 'datetime' %}selected{% endif %}>Date & Time</option>
@@ -221,6 +260,10 @@
                 <option value="asc" {% if sort_dir == 'asc' %}selected{% endif %}>Ascending</option>
                 <option value="desc" {% if sort_dir == 'desc' %}selected{% endif %}>Descending</option>
             </select>
+            <label class="inline-flex items-center gap-1.5 text-slate-600 cursor-pointer ml-2">
+                <input type="checkbox" name="include_past" value="true" onchange="this.form.submit()" {% if include_past %}checked{% endif %}>
+                Include Past History
+            </label>
         </div>
         <div class="flex items-center gap-3">
             <a href="/appointments" class="text-slate-500 hover:underline">Reset</a>
@@ -234,7 +277,12 @@
 <!-- Results Table & Pagination -->
 <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
     <div class="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs text-slate-600">
-        <span>Showing <strong>{{ appointments|length }}</strong> of <strong>{{ total_matches }}</strong> matching appointments</span>
+        <span>
+            Showing <strong>{{ appointments|length }}</strong> of <strong>{{ total_matches }}</strong> matching appointments
+            {% if showing_upcoming_only %}
+            <span class="text-slate-400">(Today &amp; Upcoming · <a href="/appointments?include_past=true" class="text-teal-700 underline">Show all past history</a>)</span>
+            {% endif %}
+        </span>
         <span>Page <strong>{{ page }}</strong> of <strong>{{ total_pages }}</strong></span>
     </div>
 
@@ -309,14 +357,14 @@
     {% if total_pages > 1 %}
     <div class="px-4 py-3 border-t border-slate-200 flex items-center justify-between text-xs">
         {% if page > 1 %}
-        <a href="/appointments?q={{ q }}&provider_id={{ provider_id }}&status={{ status }}&date_from={{ date_from }}&date_to={{ date_to }}&sort_by={{ sort_by }}&sort_dir={{ sort_dir }}&page={{ page - 1 }}"
+        <a href="/appointments?q={{ q }}&provider_id={{ provider_id }}&status={{ status }}&date_from={{ date_from }}&date_to={{ date_to }}&include_past={{ include_past }}&sort_by={{ sort_by }}&sort_dir={{ sort_dir }}&page={{ page - 1 }}"
            class="px-3 py-1.5 border border-slate-300 rounded hover:bg-slate-50">← Previous</a>
         {% else %}
         <span></span>
         {% endif %}
 
         {% if page < total_pages %}
-        <a href="/appointments?q={{ q }}&provider_id={{ provider_id }}&status={{ status }}&date_from={{ date_from }}&date_to={{ date_to }}&sort_by={{ sort_by }}&sort_dir={{ sort_dir }}&page={{ page + 1 }}"
+        <a href="/appointments?q={{ q }}&provider_id={{ provider_id }}&status={{ status }}&date_from={{ date_from }}&date_to={{ date_to }}&include_past={{ include_past }}&sort_by={{ sort_by }}&sort_dir={{ sort_dir }}&page={{ page + 1 }}"
            class="px-3 py-1.5 border border-slate-300 rounded hover:bg-slate-50">Next →</a>
         {% endif %}
     </div>

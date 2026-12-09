@@ -71,6 +71,7 @@ def list_appointments(
     status: str = Query(""),
     date_from: str = Query(""),
     date_to: str = Query(""),
+    include_past: bool = Query(False),
     sort_by: str = Query("datetime"),
     sort_dir: str = Query("asc"),
     page: int = Query(1, ge=1),
@@ -81,6 +82,10 @@ def list_appointments(
 ):
     page_size = 10
     providers = db.query(User).filter(User.role == "provider").order_by(User.name).all()
+
+    now_clinic = datetime.now(CLINIC_TZ)
+    today_clinic = now_clinic.date()
+    current_time_clinic = now_clinic.time()
 
     query = (
         db.query(Appointment)
@@ -120,6 +125,12 @@ def list_appointments(
         except ValueError:
             pass
 
+    # Default to Today & Upcoming when browsing unfiltered; automatically search all history when searching/filtering
+    has_active_filter = bool(q.strip() or provider_id.isdigit() or status.strip() or date_from or date_to)
+    showing_upcoming_only = not include_past and not has_active_filter
+    if showing_upcoming_only:
+        query = query.filter(Appointment.slot_date >= today_clinic)
+
     total_matches = query.distinct().count()
     total_pages = max(1, math.ceil(total_matches / page_size))
     page = min(page, total_pages)
@@ -141,10 +152,6 @@ def list_appointments(
         .all()
     )
 
-    now_clinic = datetime.now(CLINIC_TZ)
-    today_clinic = now_clinic.date()
-    current_time_clinic = now_clinic.time()
-
     open_slots_q = db.query(Appointment).filter(
         Appointment.status == "open",
         Appointment.is_archived == False,
@@ -164,7 +171,7 @@ def list_appointments(
         .all()
     )
 
-    # Stretch Goal 6: Active waitlist entries (FIFO per preferred_date)
+    # Stretch Goal 6: Active waitlist entries + both open slots AND freed cancelled windows
     waitlist_q = (
         db.query(WaitlistEntry)
         .options(joinedload(WaitlistEntry.provider))
@@ -179,6 +186,7 @@ def list_appointments(
     ).all()
 
     waitlist_rows = []
+    unmatched_waitlist_count = 0
     for entry in waitlist_entries:
         matching_slots = [
             s
@@ -186,7 +194,40 @@ def list_appointments(
             if s.slot_date == entry.preferred_date
             and (entry.provider_id is None or s.provider_id == entry.provider_id)
         ]
-        waitlist_rows.append({"entry": entry, "matching_slots": matching_slots})
+
+        freed_cancelled = []
+        if entry.preferred_date >= today_clinic:
+            cand_q = (
+                db.query(Appointment)
+                .options(joinedload(Appointment.provider))
+                .filter(
+                    Appointment.status == "cancelled",
+                    Appointment.is_archived == False,
+                    Appointment.slot_date == entry.preferred_date,
+                )
+            )
+            if entry.provider_id is not None:
+                cand_q = cand_q.filter(Appointment.provider_id == entry.provider_id)
+            elif user.role == "provider":
+                cand_q = cand_q.filter(Appointment.provider_id == user.id)
+
+            for c_appt in cand_q.order_by(Appointment.start_time.asc()).all():
+                if c_appt.slot_date == today_clinic and c_appt.start_time <= current_time_clinic:
+                    continue
+                if (
+                    has_time_collision(db, c_appt.provider_id, c_appt.slot_date, c_appt.start_time, c_appt.duration_mins) is None
+                    and has_room_collision(db, c_appt.room_name, c_appt.slot_date, c_appt.start_time, c_appt.duration_mins) is None
+                ):
+                    freed_cancelled.append(c_appt)
+
+        if not matching_slots and not freed_cancelled:
+            unmatched_waitlist_count += 1
+
+        waitlist_rows.append({
+            "entry": entry,
+            "matching_slots": matching_slots,
+            "freed_cancelled": freed_cancelled,
+        })
 
     return templates.TemplateResponse(
         request,
@@ -197,8 +238,11 @@ def list_appointments(
             "appointments": appointments,
             "open_slots": open_slots,
             "waitlist_rows": waitlist_rows,
+            "unmatched_waitlist_count": unmatched_waitlist_count,
             "visit_types": VISIT_TYPE_DEFAULTS,
             "today_str": today_clinic.isoformat(),
+            "showing_upcoming_only": showing_upcoming_only,
+            "include_past": include_past,
             "q": q,
             "provider_id": provider_id,
             "status": status,
@@ -366,7 +410,6 @@ def fill_cancelled_slot_from_waitlist(
     if user.role == "provider" and cancelled_appt.provider_id != user.id:
         raise HTTPException(status_code=403, detail="Access denied.")
 
-    # Verify provider & room are still collision-free for the freed time window
     provider_conflict = has_time_collision(
         db,
         cancelled_appt.provider_id,
@@ -393,7 +436,6 @@ def fill_cancelled_slot_from_waitlist(
             status_code=303,
         )
 
-    # Create a new replacement appointment keeping the cancelled record's audit log intact
     replacement = Appointment(
         provider_id=cancelled_appt.provider_id,
         slot_date=cancelled_appt.slot_date,
@@ -479,7 +521,6 @@ def appointment_detail(
         p for p in all_providers if p.id != appt.provider_id and p.id not in supporting_ids
     ]
 
-    # If this appointment is cancelled, find matching waitlisted patients for the freed window
     matching_waitlist = []
     if appt.status == "cancelled":
         slot_still_free = (
