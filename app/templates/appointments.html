@@ -3,8 +3,8 @@
 {% block content %}
 
 <div class="mb-6">
-    <h1 class="text-2xl font-bold text-slate-900">Appointments</h1>
-    <p class="text-sm text-slate-500">Book available slots, search schedules, and manage active patient visits.</p>
+    <h1 class="text-2xl font-bold text-slate-900">Appointments &amp; Waitlist</h1>
+    <p class="text-sm text-slate-500">Book available slots, manage the fully-booked-day waitlist, and track active patient visits.</p>
 </div>
 
 {% if msg %}
@@ -46,7 +46,130 @@
         </div>
     </form>
     {% else %}
-    <p class="text-sm text-slate-500">No open slots available right now. <a href="/slots" class="text-teal-700 font-medium underline">Create availability slots first</a>.</p>
+    <p class="text-sm text-slate-500">No open slots available right now. Add the patient to the <strong>Waitlist</strong> below or <a href="/slots" class="text-teal-700 font-medium underline">create availability slots</a>.</p>
+    {% endif %}
+</div>
+
+<!-- Stretch Goal 6: Waitlist for Fully Booked Days -->
+<div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm mb-6">
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div>
+            <h2 class="text-base font-bold text-slate-900">Waitlist for Fully Booked Days ({{ waitlist_rows|length }})</h2>
+            <p class="text-xs text-slate-500">Queue patients when a date or provider is full; matched automatically when a slot opens or an appointment cancels.</p>
+        </div>
+    </div>
+
+    <form method="post" action="/appointments/waitlist/add" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs pb-4 mb-4 border-b border-slate-100">
+        <div>
+            <label class="block font-medium text-slate-600 mb-1">Patient Name</label>
+            <input type="text" name="patient_name" required placeholder="Patient full name"
+                   class="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm">
+        </div>
+        <div>
+            <label class="block font-medium text-slate-600 mb-1">Contact</label>
+            <input type="text" name="patient_contact" placeholder="Phone / email"
+                   class="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm">
+        </div>
+        <div>
+            <label class="block font-medium text-slate-600 mb-1">Preferred Date</label>
+            <input type="date" name="preferred_date" value="{{ today_str }}" min="{{ today_str }}" required
+                   class="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm">
+        </div>
+        <div>
+            <label class="block font-medium text-slate-600 mb-1">Preferred Provider</label>
+            {% if user.role == 'front_desk' %}
+            <select name="provider_id" class="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm">
+                <option value="">Any Provider</option>
+                {% for p in providers %}
+                <option value="{{ p.id }}">{{ p.name }}</option>
+                {% endfor %}
+            </select>
+            {% else %}
+            <input type="hidden" name="provider_id" value="{{ user.id }}">
+            <input type="text" value="{{ user.name }}" disabled class="w-full bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5 text-sm text-slate-600">
+            {% endif %}
+        </div>
+        <div>
+            <label class="block font-medium text-slate-600 mb-1">Visit Type</label>
+            <select name="visit_type" class="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm">
+                {% for vt in visit_types.keys() %}
+                <option value="{{ vt }}" {% if vt == 'Initial Consultation' %}selected{% endif %}>{{ vt }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div>
+            <label class="block font-medium text-slate-600 mb-1">Notes &amp; Add</label>
+            <div class="flex gap-1.5">
+                <input type="text" name="notes" placeholder="Urgent / AM only"
+                       class="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm">
+                <button type="submit" class="bg-amber-600 hover:bg-amber-700 text-white font-semibold px-3 py-1.5 rounded-lg whitespace-nowrap">
+                    + Waitlist
+                </button>
+            </div>
+        </div>
+    </form>
+
+    {% if waitlist_rows %}
+    <div class="overflow-x-auto">
+        <table class="w-full text-left text-xs">
+            <thead class="bg-slate-50 text-slate-600 uppercase border-b border-slate-200">
+                <tr>
+                    <th class="px-3 py-2">Preferred Date</th>
+                    <th class="px-3 py-2">Patient</th>
+                    <th class="px-3 py-2">Provider &amp; Type</th>
+                    <th class="px-3 py-2">Notes</th>
+                    <th class="px-3 py-2">Slot Match / Assign</th>
+                    <th class="px-3 py-2 text-right">Remove</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+                {% for row in waitlist_rows %}
+                {% set w = row.entry %}
+                <tr>
+                    <td class="px-3 py-2.5 font-semibold text-slate-900 whitespace-nowrap">{{ w.preferred_date }}</td>
+                    <td class="px-3 py-2.5">
+                        <div class="font-semibold text-slate-900">{{ w.patient_name }}</div>
+                        {% if w.patient_contact %}
+                        <div class="text-slate-500">{{ w.patient_contact }}</div>
+                        {% endif %}
+                    </td>
+                    <td class="px-3 py-2.5">
+                        <div class="font-medium text-slate-800">{{ w.provider.name if w.provider else 'Any Available Provider' }}</div>
+                        <div class="text-slate-500">{{ w.visit_type }}</div>
+                    </td>
+                    <td class="px-3 py-2.5 text-slate-600">{{ w.notes or '—' }}</td>
+                    <td class="px-3 py-2.5">
+                        {% if row.matching_slots %}
+                        <form method="post" action="/appointments/waitlist/{{ w.id }}/assign" class="flex flex-wrap items-center gap-1.5">
+                            <select name="slot_id" class="border border-emerald-300 bg-emerald-50 rounded px-2 py-1 text-xs">
+                                {% for ms in row.matching_slots %}
+                                <option value="{{ ms.id }}">
+                                    {{ ms.start_time.strftime('%H:%M') }} · {{ ms.provider.name }}{% if ms.room_name %} [{{ ms.room_name }}]{% endif %}
+                                </option>
+                                {% endfor %}
+                            </select>
+                            <button type="submit" class="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-2.5 py-1 rounded">
+                                Book Match
+                            </button>
+                        </form>
+                        {% else %}
+                        <span class="inline-block bg-amber-50 border border-amber-200 text-amber-800 px-2 py-0.5 rounded font-medium">
+                            Day Full · Waiting for Opening
+                        </span>
+                        {% endif %}
+                    </td>
+                    <td class="px-3 py-2.5 text-right">
+                        <form method="post" action="/appointments/waitlist/{{ w.id }}/remove" class="inline">
+                            <button type="submit" class="text-slate-500 hover:text-red-600 font-semibold">Remove</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="text-xs text-slate-400">No patients currently on the waitlist.</p>
     {% endif %}
 </div>
 

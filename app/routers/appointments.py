@@ -9,9 +9,14 @@ from sqlalchemy import or_, and_
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
-from app.models import User, Appointment, VisitNote, AuditLog
+from app.models import User, Appointment, VisitNote, AuditLog, WaitlistEntry
 from app.auth import get_current_user, require_front_desk
-from app.routers.slots import has_time_collision, has_room_collision, CLINIC_ROOMS
+from app.routers.slots import (
+    has_time_collision,
+    has_room_collision,
+    CLINIC_ROOMS,
+    VISIT_TYPE_DEFAULTS,
+)
 
 router = APIRouter(prefix="/appointments")
 templates = Jinja2Templates(directory="app/templates")
@@ -155,9 +160,33 @@ def list_appointments(
         open_slots_q = open_slots_q.filter(Appointment.provider_id == user.id)
     open_slots = (
         open_slots_q.order_by(Appointment.slot_date.asc(), Appointment.start_time.asc())
-        .limit(50)
+        .limit(100)
         .all()
     )
+
+    # Stretch Goal 6: Active waitlist entries (FIFO per preferred_date)
+    waitlist_q = (
+        db.query(WaitlistEntry)
+        .options(joinedload(WaitlistEntry.provider))
+        .filter(WaitlistEntry.status == "waiting")
+    )
+    if user.role == "provider":
+        waitlist_q = waitlist_q.filter(
+            or_(WaitlistEntry.provider_id == user.id, WaitlistEntry.provider_id.is_(None))
+        )
+    waitlist_entries = waitlist_q.order_by(
+        WaitlistEntry.preferred_date.asc(), WaitlistEntry.created_at.asc()
+    ).all()
+
+    waitlist_rows = []
+    for entry in waitlist_entries:
+        matching_slots = [
+            s
+            for s in open_slots
+            if s.slot_date == entry.preferred_date
+            and (entry.provider_id is None or s.provider_id == entry.provider_id)
+        ]
+        waitlist_rows.append({"entry": entry, "matching_slots": matching_slots})
 
     return templates.TemplateResponse(
         request,
@@ -167,6 +196,9 @@ def list_appointments(
             "providers": providers,
             "appointments": appointments,
             "open_slots": open_slots,
+            "waitlist_rows": waitlist_rows,
+            "visit_types": VISIT_TYPE_DEFAULTS,
+            "today_str": today_clinic.isoformat(),
             "q": q,
             "provider_id": provider_id,
             "status": status,
@@ -225,6 +257,196 @@ def book_open_slot(
     )
 
 
+@router.post("/waitlist/add")
+def add_waitlist_entry(
+    patient_name: str = Form(...),
+    patient_contact: str = Form(""),
+    preferred_date: str = Form(...),
+    provider_id: str = Form(""),
+    visit_type: str = Form("Initial Consultation"),
+    notes: str = Form(""),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not patient_name.strip():
+        return RedirectResponse(url="/appointments?err=" + quote("Patient name is required for waitlist."), status_code=303)
+
+    try:
+        parsed_date = date.fromisoformat(preferred_date)
+    except ValueError:
+        return RedirectResponse(url="/appointments?err=" + quote("Invalid preferred date."), status_code=303)
+
+    today_clinic = datetime.now(CLINIC_TZ).date()
+    if parsed_date < today_clinic:
+        return RedirectResponse(url="/appointments?err=" + quote("Cannot add waitlist entry for a past date."), status_code=303)
+
+    target_provider_id = None
+    if user.role == "provider":
+        target_provider_id = user.id
+    elif provider_id.isdigit():
+        target_provider_id = int(provider_id)
+
+    entry = WaitlistEntry(
+        patient_name=patient_name.strip(),
+        patient_contact=patient_contact.strip() or None,
+        preferred_date=parsed_date,
+        provider_id=target_provider_id,
+        visit_type=visit_type.strip() or "Initial Consultation",
+        notes=notes.strip() or None,
+        status="waiting",
+    )
+    db.add(entry)
+    db.commit()
+
+    return RedirectResponse(
+        url="/appointments?msg=" + quote(f"Added {entry.patient_name} to the waitlist for {parsed_date}."),
+        status_code=303,
+    )
+
+
+@router.post("/waitlist/{entry_id}/assign")
+def assign_waitlist_to_slot(
+    entry_id: int,
+    slot_id: int = Form(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    entry = db.query(WaitlistEntry).filter(WaitlistEntry.id == entry_id).first()
+    if not entry or entry.status != "waiting":
+        return RedirectResponse(url="/appointments?err=" + quote("Waitlist entry not found or already resolved."), status_code=303)
+
+    slot = db.query(Appointment).filter(Appointment.id == slot_id).first()
+    if not slot or slot.is_archived or slot.status != "open":
+        return RedirectResponse(url="/appointments?err=" + quote("Selected slot is no longer open."), status_code=303)
+
+    if user.role == "provider" and slot.provider_id != user.id:
+        raise HTTPException(status_code=403, detail="Providers can only assign waitlist patients to their own slots.")
+
+    slot.patient_name = entry.patient_name
+    slot.patient_contact = entry.patient_contact
+    if entry.visit_type:
+        slot.visit_type = entry.visit_type
+    slot.status = "requested"
+
+    entry.status = "fulfilled"
+    entry.fulfilled_appointment_id = slot.id
+
+    log_audit(
+        db,
+        appointment_id=slot.id,
+        actor_id=user.id,
+        event_type="status_change",
+        old_value="open",
+        new_value="requested",
+        details=f"Filled from waitlist (#{entry.id}) for patient {entry.patient_name}",
+    )
+    db.commit()
+
+    return RedirectResponse(
+        url=f"/appointments/{slot.id}?msg=" + quote(f"Booked waitlisted patient {entry.patient_name} into slot #{slot.id}."),
+        status_code=303,
+    )
+
+
+@router.post("/waitlist/{entry_id}/fill-cancelled/{cancelled_appt_id}")
+def fill_cancelled_slot_from_waitlist(
+    entry_id: int,
+    cancelled_appt_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    entry = db.query(WaitlistEntry).filter(WaitlistEntry.id == entry_id).first()
+    if not entry or entry.status != "waiting":
+        return RedirectResponse(url="/appointments?err=" + quote("Waitlist entry not found or already resolved."), status_code=303)
+
+    cancelled_appt = db.query(Appointment).filter(Appointment.id == cancelled_appt_id).first()
+    if not cancelled_appt or cancelled_appt.status != "cancelled":
+        return RedirectResponse(url="/appointments?err=" + quote("Cancelled appointment reference not found."), status_code=303)
+
+    if user.role == "provider" and cancelled_appt.provider_id != user.id:
+        raise HTTPException(status_code=403, detail="Access denied.")
+
+    # Verify provider & room are still collision-free for the freed time window
+    provider_conflict = has_time_collision(
+        db,
+        cancelled_appt.provider_id,
+        cancelled_appt.slot_date,
+        cancelled_appt.start_time,
+        cancelled_appt.duration_mins,
+    )
+    if provider_conflict:
+        return RedirectResponse(
+            url=f"/appointments/{cancelled_appt.id}?err=" + quote("Cannot fill: that time window was already rebooked."),
+            status_code=303,
+        )
+
+    room_conflict = has_room_collision(
+        db,
+        cancelled_appt.room_name,
+        cancelled_appt.slot_date,
+        cancelled_appt.start_time,
+        cancelled_appt.duration_mins,
+    )
+    if room_conflict:
+        return RedirectResponse(
+            url=f"/appointments/{cancelled_appt.id}?err=" + quote(f"Cannot fill: {cancelled_appt.room_name} is now occupied."),
+            status_code=303,
+        )
+
+    # Create a new replacement appointment keeping the cancelled record's audit log intact
+    replacement = Appointment(
+        provider_id=cancelled_appt.provider_id,
+        slot_date=cancelled_appt.slot_date,
+        start_time=cancelled_appt.start_time,
+        visit_type=entry.visit_type or cancelled_appt.visit_type,
+        room_name=cancelled_appt.room_name,
+        duration_mins=cancelled_appt.duration_mins,
+        patient_name=entry.patient_name,
+        patient_contact=entry.patient_contact,
+        status="requested",
+        is_archived=False,
+    )
+    db.add(replacement)
+    db.flush()
+
+    entry.status = "fulfilled"
+    entry.fulfilled_appointment_id = replacement.id
+
+    log_audit(
+        db,
+        appointment_id=replacement.id,
+        actor_id=user.id,
+        event_type="status_change",
+        old_value="open",
+        new_value="requested",
+        details=f"Waitlist backfill (#{entry.id}) into freed slot from cancelled appointment #{cancelled_appt.id}",
+    )
+    db.commit()
+
+    return RedirectResponse(
+        url=f"/appointments/{replacement.id}?msg=" + quote(f"Waitlisted patient {entry.patient_name} scheduled into freed slot!"),
+        status_code=303,
+    )
+
+
+@router.post("/waitlist/{entry_id}/remove")
+def remove_waitlist_entry(
+    entry_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    entry = db.query(WaitlistEntry).filter(WaitlistEntry.id == entry_id).first()
+    if not entry:
+        raise HTTPException(status_code=404, detail="Waitlist entry not found.")
+
+    if user.role == "provider" and entry.provider_id not in (None, user.id):
+        raise HTTPException(status_code=403, detail="Access denied.")
+
+    entry.status = "removed"
+    db.commit()
+    return RedirectResponse(url="/appointments?msg=" + quote(f"Removed {entry.patient_name} from waitlist."), status_code=303)
+
+
 @router.get("/{appointment_id}", response_class=HTMLResponse)
 def appointment_detail(
     request: Request,
@@ -257,6 +479,29 @@ def appointment_detail(
         p for p in all_providers if p.id != appt.provider_id and p.id not in supporting_ids
     ]
 
+    # If this appointment is cancelled, find matching waitlisted patients for the freed window
+    matching_waitlist = []
+    if appt.status == "cancelled":
+        slot_still_free = (
+            has_time_collision(db, appt.provider_id, appt.slot_date, appt.start_time, appt.duration_mins) is None
+            and has_room_collision(db, appt.room_name, appt.slot_date, appt.start_time, appt.duration_mins) is None
+        )
+        if slot_still_free:
+            matching_waitlist = (
+                db.query(WaitlistEntry)
+                .options(joinedload(WaitlistEntry.provider))
+                .filter(
+                    WaitlistEntry.status == "waiting",
+                    WaitlistEntry.preferred_date == appt.slot_date,
+                    or_(
+                        WaitlistEntry.provider_id == appt.provider_id,
+                        WaitlistEntry.provider_id.is_(None),
+                    ),
+                )
+                .order_by(WaitlistEntry.created_at.asc())
+                .all()
+            )
+
     return templates.TemplateResponse(
         request,
         "appointment_detail.html",
@@ -266,6 +511,7 @@ def appointment_detail(
             "rooms": CLINIC_ROOMS,
             "all_providers": all_providers,
             "available_supporting": available_supporting,
+            "matching_waitlist": matching_waitlist,
             "allowed_next": ALLOWED_TRANSITIONS.get(appt.status, []),
             "msg": msg,
             "err": err,
@@ -370,16 +616,35 @@ def update_status(
             new_value="cancelled",
             details=f"Reason: {appt.cancel_reason}",
         )
-    else:
-        log_audit(
-            db,
-            appointment_id=appt.id,
-            actor_id=user.id,
-            event_type="status_change",
-            old_value=old_status,
-            new_value=new_status,
+        matching_count = (
+            db.query(WaitlistEntry)
+            .filter(
+                WaitlistEntry.status == "waiting",
+                WaitlistEntry.preferred_date == appt.slot_date,
+                or_(
+                    WaitlistEntry.provider_id == appt.provider_id,
+                    WaitlistEntry.provider_id.is_(None),
+                ),
+            )
+            .count()
+        )
+        db.commit()
+        banner = "Appointment cancelled."
+        if matching_count > 0:
+            banner += f" Waitlist Match: {matching_count} waiting patient(s) match {appt.slot_date} — backfill below!"
+        return RedirectResponse(
+            url=f"/appointments/{appt.id}?msg=" + quote(banner),
+            status_code=303,
         )
 
+    log_audit(
+        db,
+        appointment_id=appt.id,
+        actor_id=user.id,
+        event_type="status_change",
+        old_value=old_status,
+        new_value=new_status,
+    )
     db.commit()
     return RedirectResponse(
         url=f"/appointments/{appt.id}?msg=" + quote(f"Status updated to '{new_status}'."),

@@ -82,3 +82,21 @@ class AuditLog(Base):
 
     appointment = relationship("Appointment", back_populates="audit_logs")
     actor = relationship("User")
+
+class WaitlistEntry(Base):
+    __tablename__ = "waitlist_entries"
+
+    id = Column(Integer, primary_key=True, index=True)
+    patient_name = Column(String(150), nullable=False)
+    patient_contact = Column(String(100), nullable=True)
+    preferred_date = Column(Date, nullable=False, index=True)
+    provider_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    visit_type = Column(String(60), nullable=False, default="Initial Consultation")
+    notes = Column(Text, nullable=True)
+    status = Column(String(20), nullable=False, default="waiting", index=True)
+    # Valid statuses: waiting, fulfilled, removed
+    fulfilled_appointment_id = Column(Integer, ForeignKey("appointments.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+
+    provider = relationship("User", foreign_keys=[provider_id])
+    fulfilled_appointment = relationship("Appointment", foreign_keys=[fulfilled_appointment_id])
