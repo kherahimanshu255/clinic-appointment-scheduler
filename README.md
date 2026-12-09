@@ -9,6 +9,54 @@ ClinicFlow is a full-stack, role-based clinical scheduling and operations platfo
 
 ---
 
+## System Architecture
+
+```mermaid
+flowchart TD
+    FD(("Front Desk Staff"))
+    PR(("Provider Clinician"))
+
+    subgraph Entry["1. Entry, Security & Session Layer"]
+        MAIN["app/main.py<br/>(Startup DDL, Exception Handlers)"]
+        SEED["app/seed.py<br/>(Idempotent Demo Seeding)"]
+        AUTH_R["app/routers/auth_routes.py<br/>(/login, /logout)"]
+        AUTH["app/auth.py<br/>(bcrypt + itsdangerous Signed Cookies + RBAC)"]
+        CFG["app/config.py<br/>(Env Settings)"]
+    end
+
+    subgraph Routers["2. Domain Routers & Business Logic"]
+        DASH["app/routers/dashboard.py<br/>(KPIs, Breakdowns, 8-Wk No-Show Chart, 24h/1h Alerts)"]
+        SLOTS["app/routers/slots.py<br/>(Slot CRUD, Dual Collision Guards, Bulk Gen, CSV, Day Sheet)"]
+        APPTS["app/routers/appointments.py<br/>(Booking, State Machine, Care Team, Notes, Audit, Waitlist)"]
+    end
+
+    subgraph UI["3. Presentation Layer (app/templates/)"]
+        TPL["7 Jinja2 Templates + Tailwind CSS + Chart.js<br/>(base, login, dashboard, slots, day_sheet, appointments, appointment_detail)"]
+    end
+
+    subgraph Data["4. Persistence Layer (Supabase PostgreSQL)"]
+        DB["app/database.py & app/models.py"]
+        T1[("users")]
+        T2[("appointments")]
+        T3[("appointment_supporting_providers")]
+        T4[("visit_notes")]
+        T5[("audit_logs")]
+        T6[("waitlist_entries")]
+    end
+
+    FD & PR -->|"HTTPS (Signed Session Cookie)"| MAIN
+    MAIN -.-> SEED
+    MAIN --> AUTH_R & AUTH
+    AUTH -.-> CFG
+    AUTH --> DASH & SLOTS & APPTS
+    DASH & SLOTS & APPTS --> TPL
+    TPL -->|"Server-Rendered HTML / CSV"| FD & PR
+    DASH & SLOTS & APPTS --> DB
+    DB --> T1 & T2 & T3 & T4 & T5 & T6
+```
+
+---
+
 ## Demo Credentials
 All demo accounts use the password **`demo1234`** (the database idempotently seeds 8 weeks of historical visits, active multi-provider appointments, a sample waitlist entry, and imminent confirmation alerts on startup):
 
